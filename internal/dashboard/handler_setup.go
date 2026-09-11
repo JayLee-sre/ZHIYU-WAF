@@ -154,12 +154,16 @@ func (s *Server) handleSetupApply(w http.ResponseWriter, r *http.Request) {
 		s.store.SetSetting("ai_openai_base_url", s.cfg.AI.Providers.OpenAI.BaseURL)
 	}
 
-	// Write config YAML
+	// Write config YAML. A failure must not abort setup: the authoritative
+	// settings live in the database, and read-only or immutable deployments
+	// legitimately deny writes to the config file. Aborting here left first-run
+	// Docker deployments — which mount configs read-only — permanently stuck in
+	// the wizard, because setup_done was never recorded.
+	var persistWarning string
 	if s.configPath != "" {
 		if err := s.writeConfigYAML(); err != nil {
-			log.Printf("setup: failed to write config: %v", err)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "配置写入失败: " + err.Error()})
-			return
+			log.Printf("setup: settings applied but config file was not persisted (values remain in the database): %v", err)
+			persistWarning = "配置已生效，但未能写入配置文件: " + err.Error()
 		}
 	}
 
@@ -178,16 +182,22 @@ func (s *Server) handleSetupApply(w http.ResponseWriter, r *http.Request) {
 	log.Println("setup: configuration applied successfully")
 
 	// Auto-login: generate JWT so user doesn't need to re-enter password
-	token, err := GenerateToken(s.cfg.Dashboard.JWTSecret, "admin", "admin")
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-		return
+	response := map[string]interface{}{"status": "ok"}
+	if persistWarning != "" {
+		response["warning"] = persistWarning
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"status": "ok", "token": token})
+	if token, err := GenerateToken(s.cfg.Dashboard.JWTSecret, "admin", "admin"); err == nil {
+		response["token"] = token
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) writeConfigYAML() error {
-	data, err := yaml.Marshal(s.cfg)
+	// Persist a redacted copy: dashboard.jwt_secret and provider credentials
+	// reach s.cfg through the environment, and writing them here would leave
+	// them in plaintext in a file that is usually version-controlled.
+	snapshot := s.cfg.Redacted()
+	data, err := yaml.Marshal(&snapshot)
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}

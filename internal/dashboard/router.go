@@ -52,7 +52,7 @@ func (s *Server) setupRouter() *chi.Mux {
 
 	// Protected routes
 	r.Group(func(r chi.Router) {
-		r.Use(JWTAuth(s.cfg.Dashboard.JWTSecret))
+		r.Use(JWTAuthFunc(func() string { return s.cfg.Dashboard.JWTSecret }))
 
 		// V2 API: unified REST JSON contract for Dashboard and CLI clients.
 		r.Get("/api/v1/dashboard/summary", s.handleV2DashboardSummary)

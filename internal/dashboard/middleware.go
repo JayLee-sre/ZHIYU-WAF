@@ -16,7 +16,19 @@ const (
 	contextKeyUserRole contextKey = "user_role"
 )
 
+// JWTAuth validates bearer tokens against a secret that is fixed at call time.
+// Prefer JWTAuthFunc in the server so the secret is read per request: the
+// secret can be replaced by applyEnvOverrides() after the router is built, and
+// a value captured here would then disagree with the one used to sign tokens.
 func JWTAuth(secret string) func(http.Handler) http.Handler {
+	return JWTAuthFunc(func() string { return secret })
+}
+
+// JWTAuthFunc validates bearer tokens against the secret returned by getSecret
+// at request time. Reading lazily keeps token verification and token issuance
+// (which reads s.cfg.Dashboard.JWTSecret directly) on the same value even when
+// the secret is set from the environment after the router has been built.
+func JWTAuthFunc(getSecret func() string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authHeader := r.Header.Get("Authorization")
@@ -26,7 +38,7 @@ func JWTAuth(secret string) func(http.Handler) http.Handler {
 			}
 			tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
 			token, err := jwt.Parse(tokenStr, func(token *jwt.Token) (interface{}, error) {
-				return []byte(secret), nil
+				return []byte(getSecret()), nil
 			}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
 			if err != nil || !token.Valid {
 				http.Error(w, `{"error":"invalid token"}`, http.StatusUnauthorized)
