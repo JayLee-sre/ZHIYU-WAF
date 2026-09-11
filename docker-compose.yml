@@ -1,22 +1,35 @@
-version: "3.8"
+# Default deployment: application-layer protection only.
+#
+# The container runs unprivileged and cannot reach the host netfilter tables, so
+# kernel-level IP blocking reports as "degraded" while request filtering keeps
+# working. To synchronize malicious IPs into the host nftables table, layer the
+# privileged overlay on top:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.host.yml up -d
 
 services:
   waf:
     build: .
     container_name: zhiyu-waf
     restart: unless-stopped
+    ports:
+      - "8080:8080"   # proxy
+      - "9090:9090"   # dashboard
     volumes:
       - waf-data:/opt/zhiyu-waf/data
+      # Read-only is supported: the setup wizard applies settings to the database
+      # and only warns when the config file cannot be rewritten.
       - ./configs:/opt/zhiyu-waf/configs:ro
     environment:
-      - ZHIYU_WAF_JWT_SECRET=${JWT_SECRET:-change-me-in-production}
+      # Required. The dashboard signs session tokens with this value. The server
+      # rejects well-known placeholders and otherwise generates a random secret
+      # per start, which signs every user out on restart.
+      # Generate one with `openssl rand -hex 32`.
+      # Note: keep this message free of ":" — an embedded colon breaks the
+      # Compose interpolation parser for the ":?" operator.
+      - ZHIYU_WAF_JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required - run "openssl rand -hex 32" to generate one}
       - ZHIYU_WAF_OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - ZHIYU_WAF_OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
-    cap_add:
-      - NET_ADMIN     # Required only when V2 should synchronize malicious IPs to host nftables.
-    # host networking lets the container manage the host nftables namespace.
-    # Omit NET_ADMIN and use normal ports when application-layer-only protection is sufficient.
-    network_mode: host
 
 volumes:
   waf-data:

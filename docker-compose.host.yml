@@ -1,0 +1,21 @@
+# Privileged overlay: lets the container program the host nftables table so V2
+# can enforce kernel-level blocks against attackers.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.host.yml up -d
+#
+# Linux only. NET_ADMIN inside the host network namespace is equivalent to root
+# over host firewalling, so apply this overlay only where that is acceptable.
+# The process must be root to hold the capability, which is why `user: root`
+# overrides the unprivileged default baked into the image.
+
+services:
+  waf:
+    user: root
+    # Host networking is what places the container inside the host netfilter
+    # namespace; without it NET_ADMIN would only reach the container's own.
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+    # Published ports are meaningless under host networking, and leaving them in
+    # place makes Compose warn on every command.
+    ports: !reset []

@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+
+      - name: Build bundle
+        working-directory: web
+        run: npm run build:raw
+
+      - name: Upload bundle for the backend jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 1
+
+  backend:
+    name: Backend (${{ matrix.os }})
+    needs: frontend
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # macOS is in the matrix on purpose. The kernel firewall depends on a
+      # Linux-only netlink library, and the non-Linux path must keep compiling
+      # and degrading instead of breaking the build. Only a cross-platform job
+      # catches that class of regression.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Fetch frontend bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      # internal/dashboard/embed.go embeds this directory at compile time, so the
+      # build fails with "pattern all:dist: no matching files found" unless the
+      # frontend output is copied in first.
+      - name: Populate the embedded frontend directory
+        run: |
+          rm -rf internal/dashboard/dist
+          mkdir -p internal/dashboard
+          cp -R web/dist internal/dashboard/dist
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: CGO_ENABLED=1 go test -count=1 ./...
+
+      - name: Test with the race detector
+        if: matrix.os == 'ubuntu-latest'
+        run: CGO_ENABLED=1 go test -race -count=1 ./...
+
+      - name: Build
+        run: CGO_ENABLED=1 go build -ldflags "-X zhiyuwaf/internal/dashboard.BuildVersion=ci" -o bin/zhiyu-waf ./cmd/zhiyu-waf
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Dockerfile builds the frontend itself, so this job also verifies
+      # that the copy-into-embed-path step still works inside the image.
+      - name: Build image
+        run: docker build -t zhiyu-waf:ci .

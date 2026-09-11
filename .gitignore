@@ -2,7 +2,10 @@ bin/
 data/
 web/dist/
 web/node_modules/
-internal/dashboard/dist/
+# Frontend build output. The placeholder is tracked so `go build` succeeds on a
+# clean checkout: `//go:embed all:dist` fails when the directory is missing.
+internal/dashboard/dist/*
+!internal/dashboard/dist/.gitkeep
 *.db
 /zhiyu-waf
 

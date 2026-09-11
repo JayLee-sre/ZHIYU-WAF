@@ -6,14 +6,20 @@ import (
 	"strings"
 )
 
-// Embedded frontend files. During build, copy web/dist → internal/dashboard/dist
-// before running `go build`. If dist/ is absent or only has a placeholder,
-// the server falls back to os.DirFS("web/dist") for development.
+// Embedded frontend files.
+//
+// `//go:embed all:dist` is resolved at compile time and fails the build with
+// "pattern all:dist: no matching files found" when the directory is missing, so
+// the repository tracks a placeholder (dist/.gitkeep) to keep `go build`
+// working on a clean checkout. Building the frontend overwrites the placeholder
+// with real output — see the Makefile `build` target and the Dockerfile.
 //
 //go:embed all:dist
 var embeddedFS embed.FS
 
-// FrontendSubFS returns a sub-filesystem for the frontend, or nil if not embedded.
+// FrontendSubFS returns the embedded frontend, or nil when dist/ still holds
+// only the placeholder. Callers treat nil as "no embedded build" and serve
+// web/dist from disk, which is the normal path during development.
 func FrontendSubFS() fs.FS {
 	sub, err := fs.Sub(embeddedFS, "dist")
 	if err != nil {
