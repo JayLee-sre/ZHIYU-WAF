@@ -10,11 +10,11 @@ import (
 )
 
 type IPListChecker struct {
-	mu            sync.RWMutex
-	whitelist     map[string]bool
-	blacklist     map[string]bool
-	whiteCIDRs    []*net.IPNet
-	blackCIDRs    []*net.IPNet
+	mu         sync.RWMutex
+	whitelist  map[string]bool
+	blacklist  map[string]bool
+	whiteCIDRs []*net.IPNet
+	blackCIDRs []*net.IPNet
 }
 
 func NewIPListChecker() *IPListChecker {
@@ -32,14 +32,20 @@ func (c *IPListChecker) UpdateLists(whitelist, blacklist map[string]bool) {
 	c.whiteCIDRs = nil
 	c.blackCIDRs = nil
 
-	for entry := range whitelist {
+	for entry, enabled := range whitelist {
+		if !enabled {
+			continue
+		}
 		if cidr, err := parseCIDR(entry); err == nil {
 			c.whiteCIDRs = append(c.whiteCIDRs, cidr)
 		} else {
 			c.whitelist[entry] = true
 		}
 	}
-	for entry := range blacklist {
+	for entry, enabled := range blacklist {
+		if !enabled {
+			continue
+		}
 		if cidr, err := parseCIDR(entry); err == nil {
 			c.blackCIDRs = append(c.blackCIDRs, cidr)
 		} else {

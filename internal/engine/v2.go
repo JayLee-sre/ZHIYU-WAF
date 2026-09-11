@@ -5,13 +5,15 @@ import (
 	"strings"
 
 	"zhiyuwaf/internal/core"
-	"zhiyuwaf/internal/model"
 )
 
 // DetectV2 evaluates every matching rule and returns evidence for the V2 risk
 // engine. Unlike the legacy Inspect path, it never decides Allow or Block, and
 // the evidence it emits is phrased accordingly.
-func (rs *RuleSet) DetectV2(ctx context.Context, req *model.ParsedRequest) []core.Detection {
+//
+// It consumes the V2 core.RequestContext directly so the hot path never has to
+// re-project a request back onto the legacy model.ParsedRequest shape.
+func (rs *RuleSet) DetectV2(ctx context.Context, req *core.RequestContext) []core.Detection {
 	if rs == nil || req == nil {
 		return nil
 	}
@@ -20,7 +22,7 @@ func (rs *RuleSet) DetectV2(ctx context.Context, req *model.ParsedRequest) []cor
 		if ctx.Err() != nil {
 			return out
 		}
-		variants := ExtractLocationVariants(location, req)
+		variants := ExtractLocationVariantsFromContext(location, req)
 		for _, rule := range rules {
 			result, evidence, ok := matchRuleWithEvidence(rule, variants)
 			if !ok {

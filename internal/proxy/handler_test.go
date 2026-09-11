@@ -5,12 +5,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"testing"
 	"time"
 
 	"zhiyuwaf/internal/core"
 	"zhiyuwaf/internal/engine"
 	"zhiyuwaf/internal/model"
+	v2service "zhiyuwaf/internal/v2"
 )
 
 func TestExtractRealClientIPIgnoresSpoofedForwardedHeaders(t *testing.T) {
@@ -128,5 +130,81 @@ func TestObservationPersistenceDecisionDowngradesEnforcement(t *testing.T) {
 func TestTrimSpace(t *testing.T) {
 	if got := trimSpace("\t 1.2.3.4 \r\n"); got != "1.2.3.4" {
 		t.Fatalf("unexpected trimmed value: %q", got)
+	}
+}
+
+func TestServeHTTPV2DetectionPublishesAttackLog(t *testing.T) {
+	rules := engine.NewRuleSet()
+	rules.AddRule(&engine.PatternRule{BaseRule: engine.BaseRule{
+		RuleID:           "SQLI-1",
+		RuleName:         "SQL Injection",
+		RuleSeverity:     "critical",
+		CompiledPatterns: []*regexp.Regexp{regexp.MustCompile(`(?i)union\s+select`)},
+		MatchLocations:   []string{"query"},
+	}})
+
+	pipeline := engine.NewPipeline(engine.NewRuleSet(), 1000, 100)
+	defer pipeline.Close()
+
+	service, err := v2service.New(v2service.Config{}, rules)
+	if err != nil {
+		t.Fatalf("new v2 service: %v", err)
+	}
+	defer service.Close()
+
+	handler := NewHandler("127.0.0.1:1", pipeline, 30, 30)
+	handler.SetV2Service(service)
+
+	req := httptest.NewRequest("GET", "http://example.com/search?q=1%20union%20select", nil)
+	req.RemoteAddr = "203.0.113.9:12345"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusForbidden)
+	}
+
+	select {
+	case entry := <-pipeline.AttackLogChan():
+		if entry.RuleID != "SQLI-1" {
+			t.Fatalf("RuleID = %q, want SQLI-1", entry.RuleID)
+		}
+		if entry.Severity != "critical" {
+			t.Fatalf("Severity = %q, want critical", entry.Severity)
+		}
+		if entry.Source == "" {
+			t.Fatal("Source must not be empty")
+		}
+		if entry.ClientIP != "203.0.113.9" {
+			t.Fatalf("ClientIP = %q, want 203.0.113.9", entry.ClientIP)
+		}
+		if entry.Action != string(core.ActionBlock) {
+			t.Fatalf("Action = %q, want %q", entry.Action, core.ActionBlock)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected an attack log entry for the V2 detection")
+	}
+}
+
+func TestAttackLogForDecisionSkipsCleanTraffic(t *testing.T) {
+	clean := &core.Decision{Action: core.ActionAllow}
+	if _, ok := attackLogForDecision(&model.ParsedRequest{ID: "r"}, clean); ok {
+		t.Fatal("a clean decision must not produce an attack log")
+	}
+	if _, ok := attackLogForDecision(nil, clean); ok {
+		t.Fatal("a nil request must not produce an attack log")
+	}
+
+	detected := &core.Decision{
+		Action:     core.ActionBlock,
+		Detections: []core.Detection{{RuleID: "XSS-1", Name: "XSS"}},
+		Risk:       core.RiskResult{Score: 95, Level: "critical"},
+	}
+	entry, ok := attackLogForDecision(&model.ParsedRequest{ID: "r", ClientIP: "203.0.113.1"}, detected)
+	if !ok {
+		t.Fatal("a detected decision must produce an attack log")
+	}
+	if entry.RuleID != "XSS-1" || entry.Severity != "critical" || entry.Action != string(core.ActionBlock) {
+		t.Fatalf("unexpected attack log: %+v", entry)
 	}
 }

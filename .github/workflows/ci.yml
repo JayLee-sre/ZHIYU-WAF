@@ -71,11 +71,25 @@ jobs:
           mkdir -p internal/dashboard
           cp -R web/dist internal/dashboard/dist
 
+      - name: Check formatting
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "The following files are not gofmt-formatted:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+
       - name: Vet
         run: go vet ./...
 
       - name: Test
         run: CGO_ENABLED=1 go test -count=1 ./...
+
+      - name: Check coverage
+        if: matrix.os == 'ubuntu-latest'
+        run: ./scripts/check-coverage.sh
 
       - name: Test with the race detector
         if: matrix.os == 'ubuntu-latest'

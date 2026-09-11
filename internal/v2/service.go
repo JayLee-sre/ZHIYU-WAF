@@ -157,8 +157,7 @@ func (s *Service) ruleStage(ctx core.Context, request *core.RequestContext, stat
 	if rules == nil {
 		return nil
 	}
-	legacy := parsedRequest(request)
-	for _, detection := range rules.DetectV2(contextFrom(ctx), legacy) {
+	for _, detection := range rules.DetectV2(contextFrom(ctx), request) {
 		state.AddDetection(detection)
 	}
 	return nil
@@ -210,30 +209,6 @@ func requestContext(request *model.ParsedRequest) (*core.RequestContext, error) 
 		StartTime: request.Timestamp,
 		Metadata:  make(map[string]any),
 	}, nil
-}
-
-func parsedRequest(request *core.RequestContext) *model.ParsedRequest {
-	query := make(map[string][]string, len(request.Query))
-	for key, values := range request.Query {
-		query[key] = append([]string(nil), values...)
-	}
-	headers := make(map[string][]string, len(request.Header))
-	for key, values := range request.Header {
-		headers[key] = append([]string(nil), values...)
-	}
-	return &model.ParsedRequest{
-		ID:          request.RequestID,
-		Timestamp:   request.StartTime,
-		ClientIP:    request.ClientIP.String(),
-		Method:      request.Method,
-		URL:         request.Path,
-		Path:        request.Path,
-		QueryParams: query,
-		Headers:     headers,
-		Body:        append([]byte(nil), request.Body...),
-		ContentType: request.Header.Get("Content-Type"),
-		UserAgent:   request.Header.Get("User-Agent"),
-	}
 }
 
 func normalizeList(input map[string]bool) map[string]bool {

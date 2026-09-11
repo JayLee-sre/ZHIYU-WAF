@@ -52,6 +52,7 @@ func (s *Syncer) Start(interval time.Duration) {
 	}
 	// Recreate stopCh in case Stop() was called previously
 	s.stopCh = make(chan struct{})
+	stopCh := s.stopCh
 	s.running = true
 	s.mu.Unlock()
 
@@ -62,7 +63,7 @@ func (s *Syncer) Start(interval time.Duration) {
 			select {
 			case <-ticker.C:
 				s.Sync()
-			case <-s.stopCh:
+			case <-stopCh:
 				return
 			}
 		}

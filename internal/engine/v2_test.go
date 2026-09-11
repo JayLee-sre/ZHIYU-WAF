@@ -2,10 +2,13 @@ package engine
 
 import (
 	"context"
+	"net"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"zhiyuwaf/internal/core"
 	"zhiyuwaf/internal/model"
 )
 
@@ -35,6 +38,16 @@ func bodyRequest(body string) *model.ParsedRequest {
 	}
 }
 
+func bodyContext(body string) *core.RequestContext {
+	return &core.RequestContext{
+		RequestID: "req-1",
+		ClientIP:  net.ParseIP("203.0.113.9"),
+		Method:    "POST",
+		Path:      "/comment",
+		Body:      []byte(body),
+	}
+}
+
 // TestDetectV2ConfidenceTracksDecodingDepth pins the mapping between how much
 // work was required to reveal a payload and the confidence the detector
 // reports. Literal matches must stay at full confidence so the change cannot
@@ -55,7 +68,7 @@ func TestDetectV2ConfidenceTracksDecodingDepth(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := rs.DetectV2(context.Background(), bodyRequest(tc.body))
+			got := rs.DetectV2(context.Background(), bodyContext(tc.body))
 			if !tc.wantMatch {
 				if len(got) != 0 {
 					t.Fatalf("expected no detection, got %#v", got)
@@ -106,7 +119,7 @@ func TestExtractLocationTextHandlesNilRequest(t *testing.T) {
 // action it does not perform and without echoing attacker-controlled payload
 // text into stored risk reasons.
 func TestDetectV2MessageDescribesEvidenceOnly(t *testing.T) {
-	got := xssRuleSet(t).DetectV2(context.Background(), bodyRequest(`<script>alert(1)</script>`))
+	got := xssRuleSet(t).DetectV2(context.Background(), bodyContext(`<script>alert(1)</script>`))
 	if len(got) != 1 {
 		t.Fatalf("expected one detection, got %#v", got)
 	}
@@ -119,5 +132,46 @@ func TestDetectV2MessageDescribesEvidenceOnly(t *testing.T) {
 	}
 	if !strings.Contains(message, "body") {
 		t.Fatalf("message should name the match location: %q", message)
+	}
+}
+
+// TestExtractLocationVariantsFromContextMatchesLegacyPath pins the contract of
+// the hot-path refactor: reading a core.RequestContext must yield exactly the
+// same normalized texts as the model.ParsedRequest projection it replaced.
+func TestExtractLocationVariantsFromContextMatchesLegacyPath(t *testing.T) {
+	const body = `%253Cscript%253E`
+	want := ExtractLocationVariants("body", bodyRequest(body))
+	got := ExtractLocationVariantsFromContext("body", bodyContext(body))
+
+	if len(got) != len(want) {
+		t.Fatalf("length mismatch: got %d variants, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("mismatch at %d: got %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	if ExtractLocationVariantsFromContext("body", nil) != nil {
+		t.Fatal("a nil context must produce no variants")
+	}
+}
+
+func TestExtractLocationVariantsFromContextCoversAllLocations(t *testing.T) {
+	req := &core.RequestContext{
+		Path:  "/p",
+		Query: url.Values{"q": {"1 union select"}},
+		Header: map[string][]string{
+			"User-Agent": {"agent/1"},
+			"X-Test":     {"v"},
+		},
+		Body: []byte("body"),
+	}
+	for _, location := range []string{"url", "path", "query", "body", "headers", "user_agent"} {
+		if got := ExtractLocationVariantsFromContext(location, req); len(got) == 0 {
+			t.Fatalf("location %q produced no variants", location)
+		}
+	}
+	if got := ExtractLocationVariantsFromContext("unknown", req); got != nil {
+		t.Fatalf("unknown location must produce no variants: %+v", got)
 	}
 }

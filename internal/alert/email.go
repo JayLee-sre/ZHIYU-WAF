@@ -4,7 +4,6 @@ import (
 	"crypto/tls"
 	"fmt"
 	"log"
-	"net"
 	"net/smtp"
 	"strings"
 )
@@ -90,22 +89,4 @@ func (e *EmailAlerter) Send(alert Alert) error {
 		return err
 	}
 	return w.Close()
-}
-
-// helper for non-TLS STARTTLS
-func dialSTARTTLS(addr string, host string) (*smtp.Client, error) {
-	conn, err := net.Dial("tcp", addr)
-	if err != nil {
-		return nil, err
-	}
-	client, err := smtp.NewClient(conn, host)
-	if err != nil {
-		return nil, err
-	}
-	if ok, _ := client.Extension("STARTTLS"); ok {
-		if err = client.StartTLS(&tls.Config{ServerName: host}); err != nil {
-			return nil, err
-		}
-	}
-	return client, nil
 }

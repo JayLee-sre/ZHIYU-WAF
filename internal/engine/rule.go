@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"zhiyuwaf/internal/core"
 	"zhiyuwaf/internal/model"
 )
 
@@ -26,11 +27,11 @@ type BaseRule struct {
 	MatchLocations   []string
 }
 
-func (r *BaseRule) ID() string                      { return r.RuleID }
-func (r *BaseRule) Name() string                    { return r.RuleName }
-func (r *BaseRule) Severity() string                { return r.RuleSeverity }
-func (r *BaseRule) Locations() []string             { return r.MatchLocations }
-func (r *BaseRule) Patterns() []*regexp.Regexp      { return r.CompiledPatterns }
+func (r *BaseRule) ID() string                 { return r.RuleID }
+func (r *BaseRule) Name() string               { return r.RuleName }
+func (r *BaseRule) Severity() string           { return r.RuleSeverity }
+func (r *BaseRule) Locations() []string        { return r.MatchLocations }
+func (r *BaseRule) Patterns() []*regexp.Regexp { return r.CompiledPatterns }
 
 func (r *BaseRule) CheckMatch(ctx context.Context, req *model.ParsedRequest) (string, bool) {
 	for _, loc := range r.MatchLocations {
@@ -112,21 +113,68 @@ func ExtractLocationVariants(loc string, req *model.ParsedRequest) []textVariant
 	return variantize(locationTexts(loc, req)...)
 }
 
+// ExtractLocationVariantsFromContext is the V2 counterpart of
+// ExtractLocationVariants. The V2 pipeline already carries a core.RequestContext,
+// so reading it directly avoids re-projecting the request back onto
+// model.ParsedRequest (and the full deep copy that implies) on every request.
+func ExtractLocationVariantsFromContext(loc string, req *core.RequestContext) []textVariant {
+	if req == nil {
+		return nil
+	}
+	return variantize(locationTextsFromContext(loc, req)...)
+}
+
+// locationInputs is the minimal slice of a request that rule matching needs.
+// Both model.ParsedRequest and core.RequestContext project onto it, so the
+// extraction logic below exists exactly once.
+type locationInputs struct {
+	url       string
+	path      string
+	query     map[string][]string
+	body      []byte
+	headers   map[string][]string
+	userAgent string
+}
+
 func locationTexts(loc string, req *model.ParsedRequest) []string {
+	return locationTextsFor(loc, locationInputs{
+		url:       req.URL,
+		path:      req.Path,
+		query:     req.QueryParams,
+		body:      req.Body,
+		headers:   req.Headers,
+		userAgent: req.UserAgent,
+	})
+}
+
+func locationTextsFromContext(loc string, req *core.RequestContext) []string {
+	// core.RequestContext has no separate URL field; the previous projection set
+	// URL to Path, so reading Path keeps the "url" location behaviour identical.
+	return locationTextsFor(loc, locationInputs{
+		url:       req.Path,
+		path:      req.Path,
+		query:     req.Query,
+		body:      req.Body,
+		headers:   req.Header,
+		userAgent: req.Header.Get("User-Agent"),
+	})
+}
+
+func locationTextsFor(loc string, in locationInputs) []string {
 	switch loc {
 	case "url":
-		return []string{req.URL}
+		return []string{in.url}
 	case "path":
-		return []string{req.Path}
+		return []string{in.path}
 	case "query":
 		var b strings.Builder
-		for _, vals := range req.QueryParams {
+		for _, vals := range in.query {
 			for _, v := range vals {
 				b.WriteString(v)
 				b.WriteByte(' ')
 			}
 		}
-		for k, vals := range req.QueryParams {
+		for k, vals := range in.query {
 			b.WriteString(k)
 			b.WriteByte('=')
 			for _, v := range vals {
@@ -136,10 +184,10 @@ func locationTexts(loc string, req *model.ParsedRequest) []string {
 		}
 		return []string{b.String()}
 	case "body":
-		return []string{string(req.Body)}
+		return []string{string(in.body)}
 	case "headers":
 		var b strings.Builder
-		for k, vals := range req.Headers {
+		for k, vals := range in.headers {
 			b.WriteString(k)
 			b.WriteString(": ")
 			for _, v := range vals {
@@ -149,7 +197,7 @@ func locationTexts(loc string, req *model.ParsedRequest) []string {
 		}
 		return []string{b.String()}
 	case "user_agent":
-		return []string{req.UserAgent}
+		return []string{in.userAgent}
 	default:
 		return nil
 	}

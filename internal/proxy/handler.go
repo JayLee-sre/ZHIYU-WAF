@@ -232,6 +232,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	h.mu.RLock()
 	v2Pipeline := h.v2Service
+	legacyPipeline := h.pipeline
 	onV2Decision := h.onV2Decision
 	h.mu.RUnlock()
 	if v2Pipeline != nil {
@@ -242,7 +243,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			log.Printf("V2 pipeline error: %v", err)
 		} else if decision != nil {
 			monitorOnly := route != nil && route.Mode == "monitor"
-			observeOnly := h.pipeline.IsObservationMode() || monitorOnly
+			observeOnly := (legacyPipeline != nil && legacyPipeline.IsObservationMode()) || monitorOnly
 
 			// In observation mode, persist the evidence but never hand a Block or
 			// RateLimit action to the persistence callback. The callback owns
@@ -251,6 +252,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			decisionForPersistence := observationPersistenceDecision(decision, observeOnly)
 			if onV2Decision != nil {
 				go onV2Decision(decisionForPersistence, normalized)
+			}
+
+			// Converge the legacy downstream event path: the attack-log stream
+			// feeds persistence, alerting and the dashboard live feed. Because V2
+			// owns the request decision it must also be the producer, otherwise
+			// those consumers would silently stop receiving events.
+			if legacyPipeline != nil {
+				if entry, ok := attackLogForDecision(parsed, decisionForPersistence); ok {
+					legacyPipeline.EmitAttackLog(entry)
+				}
 			}
 
 			switch decision.Action {
@@ -279,21 +290,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-	} else {
-		result := h.pipeline.Inspect(ctx, parsed)
-		if result != nil && result.Blocked {
-			if h.pipeline.IsObservationMode() {
-				// Observation mode: log but don't block
-				log.Printf("OBSERVE %s [%s] %s: %s (would block)", result.RuleID, result.Severity, result.RuleName, result.Message)
-			} else {
-				if onBlocked != nil {
-					onBlocked()
-				}
-				h.serveBlockedHTTP(w, result)
-				return
-			}
-		}
 	}
+
+	// V2 is the only decision path. The handler is always wired with a V2
+	// service at startup (a V2 init failure is fatal), so there is no legacy
+	// fallback branch here. The legacy pipeline is retained solely for the
+	// global observation flag and the shared attack-log stream.
 
 	// Check challenge cookie — skip for static assets
 	// Default route: only challenge if dynamicProtect is enabled
@@ -327,6 +329,55 @@ func routeMode(route *SiteRoute) string {
 		return "protect"
 	}
 	return route.Mode
+}
+
+// attackLogForDecision converts a V2 decision into the shared attack-log event
+// consumed by persistence, alerting and the dashboard live feed. It reports
+// false when the decision carries no security signal so clean traffic does not
+// flood the log stream.
+func attackLogForDecision(req *model.ParsedRequest, decision *core.Decision) (model.AttackLog, bool) {
+	if req == nil || decision == nil {
+		return model.AttackLog{}, false
+	}
+	if len(decision.Detections) == 0 && decision.Risk.Score <= 0 {
+		return model.AttackLog{}, false
+	}
+
+	entry := model.AttackLog{
+		ID:          req.ID,
+		Timestamp:   req.Timestamp,
+		ClientIP:    req.ClientIP,
+		SiteID:      req.SiteID,
+		SiteName:    req.SiteName,
+		Domain:      req.Domain,
+		Method:      req.Method,
+		Path:        req.Path,
+		BodyPreview: req.BodyPreview,
+		Severity:    decision.Risk.Level,
+		Source:      "v2",
+		Action:      string(decision.Action),
+	}
+	if entry.Severity == "" {
+		entry.Severity = "medium"
+	}
+	if len(req.Headers) > 0 {
+		if encoded, err := json.Marshal(req.Headers); err == nil {
+			entry.Headers = string(encoded)
+		}
+	}
+	if len(decision.Detections) > 0 {
+		first := decision.Detections[0]
+		if first.RuleID != "" {
+			entry.RuleID = first.RuleID
+		}
+		if first.Name != "" {
+			entry.RuleName = first.Name
+		}
+		if strings.TrimSpace(first.Source) != "" {
+			entry.Source = first.Source
+		}
+	}
+	return entry, true
 }
 
 func legacyDecisionResult(decision *core.Decision) *engine.DetectionResult {

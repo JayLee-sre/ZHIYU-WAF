@@ -134,6 +134,10 @@ func (rs *RuleSet) LoadFromFile(path string) error {
 		})
 	}
 
+	// Rebuild the location index so rules loaded through this entry point are
+	// immediately visible to matchers. LoadFromDir also does this, but callers
+	// may load a single file directly.
+	rs.buildIndex()
 	return nil
 }
 

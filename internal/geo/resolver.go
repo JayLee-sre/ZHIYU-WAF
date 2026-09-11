@@ -11,7 +11,7 @@ import (
 )
 
 type GeoInfo struct {
-	Country     string `json:"country"`     // Chinese display name
+	Country     string `json:"country"`      // Chinese display name
 	CountryCode string `json:"country_code"` // ISO 3166-1 alpha-2
 	Region      string `json:"region"`
 	City        string `json:"city"`
@@ -19,16 +19,17 @@ type GeoInfo struct {
 }
 
 type cacheEntry struct {
-	info  *GeoInfo
+	info   *GeoInfo
 	expiry time.Time
 }
 
 type Resolver struct {
-	mu    sync.RWMutex
-	cache map[string]*cacheEntry
-	ttl   time.Duration
-	client *http.Client
-	done  chan struct{}
+	mu       sync.RWMutex
+	cache    map[string]*cacheEntry
+	ttl      time.Duration
+	client   *http.Client
+	done     chan struct{}
+	stopOnce sync.Once
 }
 
 func NewResolver() *Resolver {
@@ -42,9 +43,10 @@ func NewResolver() *Resolver {
 	return r
 }
 
-// Stop shuts down the background cleanup goroutine.
+// Stop shuts down the background cleanup goroutine. It is safe to call more
+// than once so callers do not need to coordinate teardown paths.
 func (r *Resolver) Stop() {
-	close(r.done)
+	r.stopOnce.Do(func() { close(r.done) })
 }
 
 func (r *Resolver) Resolve(ip string) *GeoInfo {
