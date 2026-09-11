@@ -5,11 +5,12 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"zhiyuwaf/internal/clientip"
 )
 
 type loginAttempt struct {
@@ -114,11 +115,22 @@ func init() {
 	}()
 }
 
+// timingEqualizerHash is verified against when no stored credential exists, so a
+// login attempt for a non-existent account costs the same as one for an existing
+// account. Without it response latency reveals which usernames exist.
+var timingEqualizerHash = func() []byte {
+	hash, err := bcrypt.GenerateFromPassword([]byte("zhiyu-waf-timing-equalizer"), bcrypt.DefaultCost)
+	if err != nil {
+		return nil
+	}
+	return hash
+}()
+
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	clientIP := dashboardClientIP(r)
 
 	if !checkLoginRateLimit(clientIP) {
-		s.recordAudit("admin", clientIP, "login", "blocked", "too many failed attempts")
+		s.recordAudit(auditActor(r), clientIP, "login", "blocked", "too many failed attempts")
 		http.Error(w, `{"error":"too many failed attempts, please try again later"}`, http.StatusTooManyRequests)
 		return
 	}
@@ -134,19 +146,25 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	user, err := s.store.GetUserByUsername(username)
 	if err != nil || user == nil {
 		// Fallback: check legacy admin_password_hash for migration
+		storedHash := ""
 		if username == "admin" {
-			storedHash, _ := s.store.GetSetting("admin_password_hash")
-			if storedHash != "" && bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(req.Password)) == nil {
-				clearLoginAttempts(clientIP)
-				s.recordAudit(username, clientIP, "login", "success", "dashboard login (legacy)")
-				token, err := GenerateToken(s.cfg.Dashboard.JWTSecret, username, "admin")
-				if err != nil {
-					http.Error(w, `{"error":"failed to generate token"}`, http.StatusInternalServerError)
-					return
-				}
-				writeJSON(w, http.StatusOK, map[string]string{"token": token})
+			storedHash, _ = s.store.GetSetting("admin_password_hash")
+		}
+		if storedHash == "" {
+			// There is no credential to verify against. Spend the bcrypt cost
+			// anyway so an unknown account answers as slowly as a known one and
+			// response latency cannot be used to enumerate usernames.
+			_ = bcrypt.CompareHashAndPassword(timingEqualizerHash, []byte(req.Password))
+		} else if bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(req.Password)) == nil {
+			clearLoginAttempts(clientIP)
+			s.recordAudit(username, clientIP, "login", "success", "dashboard login (legacy)")
+			token, err := GenerateToken(s.cfg.Dashboard.JWTSecret, username, "admin")
+			if err != nil {
+				http.Error(w, `{"error":"failed to generate token"}`, http.StatusInternalServerError)
 				return
 			}
+			writeJSON(w, http.StatusOK, map[string]string{"token": token})
+			return
 		}
 		if locked := recordLoginFailure(clientIP); locked {
 			log.Printf("IP %s locked due to too many failed login attempts", clientIP)
@@ -256,7 +274,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(req.OldPassword)); err != nil {
-			s.recordAudit("admin", dashboardClientIP(r), "password_change", "failed", "old password incorrect")
+			s.recordAudit(auditActor(r), dashboardClientIP(r), "password_change", "failed", "old password incorrect")
 			http.Error(w, `{"error":"old password incorrect"}`, http.StatusUnauthorized)
 			return
 		}
@@ -269,7 +287,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"failed to save password"}`, http.StatusInternalServerError)
 			return
 		}
-		s.recordAudit("admin", dashboardClientIP(r), "password_change", "success", "admin password changed")
+		s.recordAudit(auditActor(r), dashboardClientIP(r), "password_change", "success", "admin password changed")
 		writeJSON(w, http.StatusOK, map[string]string{"status": "password_changed"})
 		return
 	}
@@ -280,28 +298,20 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, `{"error":"user not found"}`, http.StatusBadRequest)
 }
 
+// dashboardClientIP returns the address used for login rate limiting and audit
+// attribution. Forwarding headers are honoured only for a loopback peer, so a
+// request arriving directly from a client can never nominate its own address.
 func dashboardClientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
+	host := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
 	}
 
-	peerIP := net.ParseIP(host)
-	if peerIP == nil || !peerIP.IsLoopback() {
+	peer := net.ParseIP(host)
+	if peer == nil || !peer.IsLoopback() {
 		return host
 	}
 
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		ip := strings.TrimSpace(strings.Split(forwarded, ",")[0])
-		if parsed := net.ParseIP(ip); parsed != nil && !parsed.IsLoopback() {
-			return ip
-		}
-	}
-	if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
-		if parsed := net.ParseIP(realIP); parsed != nil && !parsed.IsLoopback() {
-			return realIP
-		}
-	}
-
-	return host
+	isLoopback := func(ip net.IP) bool { return ip.IsLoopback() }
+	return clientip.FromForwardedHeaders(r.Header, peer, isLoopback).String()
 }

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // BuildVersion may be overridden during a release build with -ldflags -X.
@@ -169,13 +170,19 @@ func nonEmpty(value, fallback string) string {
 	return fallback
 }
 
+// truncateReleaseNotes shortens release notes to a byte budget without splitting
+// a multi-byte rune, so non-ASCII release notes stay valid UTF-8.
 func truncateReleaseNotes(value string) string {
 	const limit = 4000
 	value = strings.TrimSpace(value)
 	if len(value) <= limit {
 		return value
 	}
-	return value[:limit] + "\n\n…"
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut] + "\n\n…"
 }
 
 type semanticVersion struct {
