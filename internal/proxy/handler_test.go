@@ -52,7 +52,7 @@ func TestExtractRealClientIPIgnoresClientPrependedEntry(t *testing.T) {
 }
 
 func TestBuildParsedRequestRejectsOversizedBody(t *testing.T) {
-	handler := NewHandler("127.0.0.1:80", engine.NewPipeline(engine.NewRuleSet(), 60, 10), 30, 30)
+	handler := NewHandler("127.0.0.1:80", engine.NewPipeline(), 30, 30)
 	body := bytes.NewReader(bytes.Repeat([]byte("a"), int(maxInspectableBodyBytes)+1))
 	req := httptestRequest("POST", "/upload", body)
 
@@ -63,7 +63,7 @@ func TestBuildParsedRequestRejectsOversizedBody(t *testing.T) {
 }
 
 func TestMaintenanceModeReturnsMaintenancePage(t *testing.T) {
-	handler := NewHandler("127.0.0.1:80", engine.NewPipeline(engine.NewRuleSet(), 60, 10), 30, 30)
+	handler := NewHandler("127.0.0.1:80", engine.NewPipeline(), 30, 30)
 	handler.SetSiteResolver(NewMemorySiteResolver([]model.Site{{
 		ID:              "site-1",
 		Name:            "测试站点",
@@ -143,7 +143,7 @@ func TestServeHTTPV2DetectionPublishesAttackLog(t *testing.T) {
 		MatchLocations:   []string{"query"},
 	}})
 
-	pipeline := engine.NewPipeline(engine.NewRuleSet(), 1000, 100)
+	pipeline := engine.NewPipeline()
 	defer pipeline.Close()
 
 	service, err := v2service.New(v2service.Config{}, rules)

@@ -21,7 +21,7 @@ func newBenchmarkHandler(b *testing.B) *Handler {
 		b.Fatalf("load rules: %v", err)
 	}
 
-	pipeline := engine.NewPipeline(engine.NewRuleSet(), 100000, 10000)
+	pipeline := engine.NewPipeline()
 	b.Cleanup(pipeline.Close)
 
 	// Drain the attack-log stream like the production consumer does, so the

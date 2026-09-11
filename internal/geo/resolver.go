@@ -30,14 +30,18 @@ type Resolver struct {
 	client   *http.Client
 	done     chan struct{}
 	stopOnce sync.Once
+
+	warmMu  sync.Mutex
+	warming map[string]bool // IP -> background lookup in flight
 }
 
 func NewResolver() *Resolver {
 	r := &Resolver{
-		cache:  make(map[string]*cacheEntry),
-		ttl:    24 * time.Hour,
-		client: &http.Client{Timeout: 3 * time.Second},
-		done:   make(chan struct{}),
+		cache:   make(map[string]*cacheEntry),
+		ttl:     24 * time.Hour,
+		client:  &http.Client{Timeout: 3 * time.Second},
+		done:    make(chan struct{}),
+		warming: make(map[string]bool),
 	}
 	go r.cleanup()
 	return r
@@ -145,6 +149,60 @@ func (r *Resolver) GetCountry(ip string) string {
 // GetCountryCode returns the ISO country code for an IP.
 func (r *Resolver) GetCountryCode(ip string) string {
 	return r.Resolve(ip).CountryCode
+}
+
+// CachedCountryCode reports the country code already known for an IP and never
+// performs network I/O. ok is false when the answer is not cached yet, which is
+// the caller's signal to warm the cache in the background instead of waiting for
+// the external provider. An address that is known to have no country (private
+// space, or a cached failed lookup) reports ok=true with an empty code so
+// callers do not keep trying to resolve it.
+func (r *Resolver) CachedCountryCode(ip string) (string, bool) {
+	if isPrivate(ip) {
+		return "", true
+	}
+	r.mu.RLock()
+	entry, ok := r.cache[ip]
+	if !ok || time.Now().After(entry.expiry) {
+		r.mu.RUnlock()
+		return "", false
+	}
+	info := entry.info
+	r.mu.RUnlock()
+	if info == nil {
+		return "", true
+	}
+	return info.CountryCode, true
+}
+
+// WarmCache resolves an IP in the background when it is not cached yet, so a
+// later request from the same address can be decided without an external call.
+// Lookups for one address are coalesced: a burst of new requests triggers a
+// single outbound call, and private addresses are skipped entirely.
+func (r *Resolver) WarmCache(ip string) {
+	if isPrivate(ip) {
+		return
+	}
+	if _, ok := r.CachedCountryCode(ip); ok {
+		return
+	}
+
+	r.warmMu.Lock()
+	if r.warming[ip] {
+		r.warmMu.Unlock()
+		return
+	}
+	r.warming[ip] = true
+	r.warmMu.Unlock()
+
+	go func() {
+		defer func() {
+			r.warmMu.Lock()
+			delete(r.warming, ip)
+			r.warmMu.Unlock()
+		}()
+		r.Resolve(ip)
+	}()
 }
 
 func isPrivate(ip string) bool {

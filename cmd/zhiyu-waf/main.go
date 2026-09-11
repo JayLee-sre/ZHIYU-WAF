@@ -141,8 +141,8 @@ func main() {
 		log.Printf("loaded %d rules from database", len(dbRules))
 	}
 
-	// Create detection pipeline
-	pipeline := engine.NewPipeline(ruleSet, cfg.Engine.RateLimit.RequestsPerMinute, cfg.Engine.RateLimit.BurstSize)
+	// Create detection pipeline (observation flag + shared attack-log stream)
+	pipeline := engine.NewPipeline()
 	pipeline.SetObservationMode(cfg.Engine.ObservationMode)
 	if cfg.Engine.ObservationMode {
 		log.Println("WARNING: observation mode enabled — requests will NOT be blocked, only logged")
@@ -151,10 +151,11 @@ func main() {
 	// Load IP lists
 	whitelist, _ := dbStore.GetIPListMap("whitelist")
 	blacklist, _ := dbStore.GetIPListMap("blacklist")
-	pipeline.UpdateIPLists(whitelist, blacklist)
 
-	// V2 owns the request decision path; the legacy pipeline remains available
-	// only as a migration fallback inside the proxy handler.
+	// V2 owns the request decision path and every enforcement capability: rule
+	// assets, IP lists, geo-blocking and the AI analyzer. The legacy pipeline is
+	// no longer a decision fallback — it only carries the observation flag and
+	// the attack-log stream into the proxy handler.
 	v2Pipeline, err := v2service.New(v2service.Config{
 		RequestsPerMinute: cfg.Engine.RateLimit.RequestsPerMinute,
 		BurstSize:         cfg.Engine.RateLimit.BurstSize,
@@ -165,16 +166,17 @@ func main() {
 	defer v2Pipeline.Close()
 	v2Pipeline.UpdateIPLists(whitelist, blacklist)
 
-	// Set geo resolver for geo-blocking
-	pipeline.SetGeoResolver(geoResolver)
+	// Geo-blocking: V2 decides from the resolver cache, so a request never waits
+	// on the external provider (a miss only schedules a background lookup).
+	v2Pipeline.SetGeoResolver(geoResolver)
 	if blocked, err := dbStore.GetBlockedCountries(); err == nil {
-		pipeline.UpdateGeoRules(blocked)
+		v2Pipeline.UpdateGeoRules(blocked)
 		log.Printf("loaded %d geo-blocked countries", len(blocked))
 	}
 
 	// Initialize AI analyzer (if enabled)
 	var currentAI ai.Analyzer
-	currentAI = initAI(cfg, pipeline, dashServer.IncrementAIUsage)
+	currentAI = initAI(cfg, v2Pipeline, dashServer.IncrementAIUsage)
 	if currentAI != nil {
 		currentAI.SetAllowedCheck(dashServer.IsCommunityAIAllowed)
 	}
@@ -188,7 +190,7 @@ func main() {
 		if currentAI != nil {
 			currentAI.Stop()
 		}
-		currentAI = initAI(cfg, pipeline, dashServer.IncrementAIUsage)
+		currentAI = initAI(cfg, v2Pipeline, dashServer.IncrementAIUsage)
 		if currentAI != nil {
 			currentAI.SetAllowedCheck(dashServer.IsCommunityAIAllowed)
 		}
@@ -208,7 +210,6 @@ func main() {
 		}
 		dbRules, _ := dbStore.ListRules()
 		newRuleSet.LoadFromDB(dbRules)
-		pipeline.UpdateRules(newRuleSet)
 		v2Pipeline.UpdateRules(newRuleSet)
 		// Update handler config to avoid stale references
 		handler.UpdateConfig(newCfg.Proxy.BackendAddr, newCfg.Proxy.ReadTimeout, newCfg.Proxy.WriteTimeout, newCfg.Proxy.DynamicProtect)
@@ -218,7 +219,6 @@ func main() {
 	dashServer.OnIPListChanged = func() {
 		whitelist, _ := dbStore.GetIPListMap("whitelist")
 		blacklist, _ := dbStore.GetIPListMap("blacklist")
-		pipeline.UpdateIPLists(whitelist, blacklist)
 		v2Pipeline.UpdateIPLists(whitelist, blacklist)
 		log.Println("IP lists reloaded")
 	}
@@ -241,12 +241,12 @@ func main() {
 		}
 		dbRules, _ := dbStore.ListRules()
 		newRuleSet.LoadFromDB(dbRules)
-		pipeline.UpdateRules(newRuleSet)
+		v2Pipeline.UpdateRules(newRuleSet)
 		log.Println("rules reloaded")
 	}
 	dashServer.OnGeoRulesChanged = func() {
 		if blocked, err := dbStore.GetBlockedCountries(); err == nil {
-			pipeline.UpdateGeoRules(blocked)
+			v2Pipeline.UpdateGeoRules(blocked)
 			log.Println("geo rules reloaded")
 		}
 	}
@@ -256,7 +256,7 @@ func main() {
 	threatSyncer = setupThreatIntel(cfg, dbStore, func() {
 		whitelist, _ := dbStore.GetIPListMap("whitelist")
 		blacklist, _ := dbStore.GetIPListMap("blacklist")
-		pipeline.UpdateIPLists(whitelist, blacklist)
+		v2Pipeline.UpdateIPLists(whitelist, blacklist)
 		log.Println("threat intel IPs synced to blacklist")
 	})
 	if threatSyncer != nil {
@@ -271,7 +271,7 @@ func main() {
 		threatSyncer = setupThreatIntel(cfg, dbStore, func() {
 			whitelist, _ := dbStore.GetIPListMap("whitelist")
 			blacklist, _ := dbStore.GetIPListMap("blacklist")
-			pipeline.UpdateIPLists(whitelist, blacklist)
+			v2Pipeline.UpdateIPLists(whitelist, blacklist)
 			log.Println("threat intel IPs synced to blacklist")
 		})
 		if threatSyncer != nil {
@@ -393,7 +393,6 @@ func main() {
 		}
 		dbRules, _ := dbStore.ListRules()
 		newRuleSet.LoadFromDB(dbRules)
-		pipeline.UpdateRules(newRuleSet)
 		v2Pipeline.UpdateRules(newRuleSet)
 		// Update handler config to avoid stale references
 		handler.UpdateConfig(newCfg.Proxy.BackendAddr, newCfg.Proxy.ReadTimeout, newCfg.Proxy.WriteTimeout, newCfg.Proxy.DynamicProtect)
@@ -480,16 +479,16 @@ func applyEnvOverrides(cfg *config.Config) {
 }
 
 // initAI initializes or reinitializes the AI analyzer based on current config.
-func initAI(cfg *config.Config, pipeline *engine.Pipeline, onCall func()) ai.Analyzer {
+func initAI(cfg *config.Config, service *v2service.Service, onCall func()) ai.Analyzer {
 	if !cfg.AI.Enabled {
-		pipeline.SetAIAnalyzer(nil)
+		service.SetAIAnalyzer(nil)
 		log.Println("AI analyzer disabled")
 		return nil
 	}
 
 	// Guard: empty API key causes continuous failures → circuit breaker → false blocks
 	if cfg.AI.Providers.OpenAI.APIKey == "" {
-		pipeline.SetAIAnalyzer(nil)
+		service.SetAIAnalyzer(nil)
 		log.Println("AI analyzer disabled: API key is empty")
 		return nil
 	}
@@ -522,7 +521,7 @@ func initAI(cfg *config.Config, pipeline *engine.Pipeline, onCall func()) ai.Ana
 	if onCall != nil {
 		analyzer.SetOnCall(onCall)
 	}
-	pipeline.SetAIAnalyzer(analyzer)
+	service.SetAIAnalyzer(analyzer)
 	log.Printf("AI analyzer initialized: provider=%s model=%s", cfg.AI.Provider, provider.Name())
 	return analyzer
 }

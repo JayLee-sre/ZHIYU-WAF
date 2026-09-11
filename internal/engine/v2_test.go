@@ -156,6 +156,43 @@ func TestExtractLocationVariantsFromContextMatchesLegacyPath(t *testing.T) {
 	}
 }
 
+// TestDefaultRulesDoNotBlockNormalLoginPath and
+// TestDefaultRulesDetectDoubleEncodedPayload were ported from the removed V1
+// pipeline tests. They guard the shipped rule assets end to end, which the
+// matcher-level tests above cannot do.
+func TestDefaultRulesDoNotBlockNormalLoginPath(t *testing.T) {
+	rs := NewRuleSet()
+	if err := rs.LoadFromDir("../../configs/rules"); err != nil {
+		t.Fatalf("load default rules: %v", err)
+	}
+	req := &core.RequestContext{
+		RequestID: "req-1",
+		ClientIP:  net.ParseIP("10.0.0.1"),
+		Method:    "GET",
+		Path:      "/login",
+	}
+	if got := rs.DetectV2(context.Background(), req); len(got) != 0 {
+		t.Fatalf("normal login path should pass, got %#v", got)
+	}
+}
+
+func TestDefaultRulesDetectDoubleEncodedPayload(t *testing.T) {
+	rs := NewRuleSet()
+	if err := rs.LoadFromDir("../../configs/rules"); err != nil {
+		t.Fatalf("load default rules: %v", err)
+	}
+	req := &core.RequestContext{
+		RequestID: "req-1",
+		ClientIP:  net.ParseIP("10.0.0.1"),
+		Method:    "GET",
+		Path:      "/search",
+		Query:     url.Values{"q": {"%253Cscript%253Ealert(1)%253C%252Fscript%253E"}},
+	}
+	if got := rs.DetectV2(context.Background(), req); len(got) == 0 {
+		t.Fatal("double-encoded XSS payload should be detected")
+	}
+}
+
 func TestExtractLocationVariantsFromContextCoversAllLocations(t *testing.T) {
 	req := &core.RequestContext{
 		Path:  "/p",

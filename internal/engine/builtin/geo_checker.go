@@ -1,15 +1,16 @@
 package builtin
 
 import (
-	"context"
+	"strings"
 	"sync"
-
-	"zhiyuwaf/internal/model"
 )
 
+// GeoChecker answers whether a country is on the operator's block list. It only
+// classifies a country code that the caller already resolved; it never performs
+// the geo lookup itself, so it is safe to consult on the request path.
 type GeoChecker struct {
 	mu      sync.RWMutex
-	blocked map[string]bool // country code -> true
+	blocked map[string]bool // upper-case ISO 3166-1 alpha-2 code -> true
 }
 
 func NewGeoChecker() *GeoChecker {
@@ -18,12 +19,17 @@ func NewGeoChecker() *GeoChecker {
 	}
 }
 
-// Update sets the blocked country codes.
+// Update replaces the blocked country codes. Codes are normalized to upper case
+// so a rule stored as "us" cannot silently miss a resolver answer of "US"; empty
+// entries are dropped.
 func (g *GeoChecker) Update(blockedCodes []string) {
+	if g == nil {
+		return
+	}
 	m := make(map[string]bool, len(blockedCodes))
-	for _, c := range blockedCodes {
-		if c != "" {
-			m[c] = true
+	for _, code := range blockedCodes {
+		if normalized := strings.ToUpper(strings.TrimSpace(code)); normalized != "" {
+			m[normalized] = true
 		}
 	}
 	g.mu.Lock()
@@ -31,25 +37,17 @@ func (g *GeoChecker) Update(blockedCodes []string) {
 	g.mu.Unlock()
 }
 
-// Check returns a DetectionResult if the country code is blocked.
-func (g *GeoChecker) Check(ctx context.Context, req *model.ParsedRequest, countryCode string) *model.DetectionResult {
-	if countryCode == "" {
-		return nil
+// IsBlocked reports whether a country code is blocked. An empty code means the
+// country is unknown and is never treated as blocked.
+func (g *GeoChecker) IsBlocked(countryCode string) bool {
+	if g == nil {
+		return false
 	}
-
+	code := strings.ToUpper(strings.TrimSpace(countryCode))
+	if code == "" {
+		return false
+	}
 	g.mu.RLock()
-	blocked := g.blocked[countryCode]
-	g.mu.RUnlock()
-
-	if blocked {
-		return &model.DetectionResult{
-			Blocked:  true,
-			RuleID:   "GEO-BLOCK",
-			RuleName: "Geo-Location Blocked",
-			Severity: "medium",
-			Message:  "blocked country: " + countryCode,
-			Source:   "rule_engine",
-		}
-	}
-	return nil
+	defer g.mu.RUnlock()
+	return g.blocked[code]
 }

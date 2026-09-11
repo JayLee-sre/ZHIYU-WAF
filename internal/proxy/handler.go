@@ -376,6 +376,11 @@ func attackLogForDecision(req *model.ParsedRequest, decision *core.Decision) (mo
 		if strings.TrimSpace(first.Source) != "" {
 			entry.Source = first.Source
 		}
+		// An AI verdict carries the provider's reasoning, which downstream
+		// consumers store as the audit detail for the "ai" source.
+		if first.Source == "ai" && first.Message != "" {
+			entry.AIReasoning = first.Message
+		}
 	}
 	return entry, true
 }

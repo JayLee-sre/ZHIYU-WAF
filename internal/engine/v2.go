@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"regexp"
 	"strings"
 
 	"zhiyuwaf/internal/core"
@@ -116,4 +117,47 @@ func categoryForRule(id string) string {
 	default:
 		return "rule"
 	}
+}
+
+// matchEvidence describes how a rule matched. Matching itself does not depend
+// on it; it exists so detectors can weigh evidence instead of treating every
+// regex hit as equally certain.
+type matchEvidence struct {
+	// Rank is the decoding depth of the variant that matched: 0 means the
+	// original text, higher values mean the pattern only surfaced after URL
+	// or HTML decoding.
+	Rank int
+	// Matched is the substring that satisfied the pattern.
+	Matched string
+}
+
+type patternHolder interface {
+	Patterns() []*regexp.Regexp
+}
+
+// matchRuleWithEvidence is the matcher behind the V2 detector. Iteration order
+// is identical to the removed V1 implementation, so the switch to the V2 decision
+// path never changed whether a match was found; the evidence is purely
+// additional metadata.
+func matchRuleWithEvidence(rule Rule, variants []textVariant) (*DetectionResult, matchEvidence, bool) {
+	holder, ok := rule.(patternHolder)
+	if !ok {
+		return nil, matchEvidence{}, false
+	}
+	patterns := holder.Patterns()
+	for _, variant := range variants {
+		for _, re := range patterns {
+			if match := re.FindString(variant.Text); match != "" {
+				return &DetectionResult{
+					Blocked:  true,
+					RuleID:   rule.ID(),
+					RuleName: rule.Name(),
+					Severity: rule.Severity(),
+					Message:  "blocked: " + match,
+					Source:   "rule_engine",
+				}, matchEvidence{Rank: variant.Rank, Matched: match}, true
+			}
+		}
+	}
+	return nil, matchEvidence{}, false
 }
