@@ -2,6 +2,7 @@
 package risk
 
 import (
+	"math"
 	"sort"
 	"strings"
 
@@ -62,7 +63,10 @@ func (e *Engine) Evaluate(_ core.Context, _ *core.RequestContext, detections []c
 		if category == "" {
 			category = "unknown"
 		}
-		contribution := int(float64(d.Severity) * d.Confidence)
+		// Round instead of truncating: the model is documented as
+		// severity x confidence, so a contribution of 85.5 should not
+		// silently become 85 and land just below a threshold.
+		contribution := int(math.Round(float64(d.Severity) * d.Confidence))
 		if contribution == 0 && d.Severity > 0 {
 			contribution = 1
 		}

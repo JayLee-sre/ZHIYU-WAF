@@ -244,19 +244,35 @@ func (p *Pipeline) emitLog(req *model.ParsedRequest, res *DetectionResult) {
 	}
 }
 
-// matchRulePatterns runs a rule's compiled regex patterns against pre-extracted text variants.
-func matchRulePatterns(rule Rule, texts []string) *DetectionResult {
-	type patternHolder interface {
-		Patterns() []*regexp.Regexp
-	}
+// matchEvidence describes how a rule matched. Matching itself does not depend
+// on it; it exists so detectors can weigh evidence instead of treating every
+// regex hit as equally certain.
+type matchEvidence struct {
+	// Rank is the decoding depth of the variant that matched: 0 means the
+	// original text, higher values mean the pattern only surfaced after URL
+	// or HTML decoding.
+	Rank int
+	// Matched is the substring that satisfied the pattern.
+	Matched string
+}
+
+type patternHolder interface {
+	Patterns() []*regexp.Regexp
+}
+
+// matchRuleWithEvidence is the shared matcher behind both the legacy Inspect
+// path and the V2 detector. Iteration order is identical to the original
+// implementation, so whether a match is found is unchanged; the evidence is
+// purely additional metadata.
+func matchRuleWithEvidence(rule Rule, variants []textVariant) (*DetectionResult, matchEvidence, bool) {
 	holder, ok := rule.(patternHolder)
 	if !ok {
-		return nil
+		return nil, matchEvidence{}, false
 	}
 	patterns := holder.Patterns()
-	for _, text := range texts {
+	for _, variant := range variants {
 		for _, re := range patterns {
-			if match := re.FindString(text); match != "" {
+			if match := re.FindString(variant.Text); match != "" {
 				return &DetectionResult{
 					Blocked:  true,
 					RuleID:   rule.ID(),
@@ -264,9 +280,25 @@ func matchRulePatterns(rule Rule, texts []string) *DetectionResult {
 					Severity: rule.Severity(),
 					Message:  "blocked: " + match,
 					Source:   "rule_engine",
-				}
+				}, matchEvidence{Rank: variant.Rank, Matched: match}, true
 			}
 		}
 	}
-	return nil
+	return nil, matchEvidence{}, false
+}
+
+// matchRulePatterns runs a rule's compiled regex patterns against
+// pre-extracted text. It is retained for the legacy Inspect path, which does
+// not consume match evidence; the supplied texts are treated as
+// already-normalized originals.
+func matchRulePatterns(rule Rule, texts []string) *DetectionResult {
+	variants := make([]textVariant, 0, len(texts))
+	for _, text := range texts {
+		variants = append(variants, textVariant{Text: text})
+	}
+	result, _, ok := matchRuleWithEvidence(rule, variants)
+	if !ok {
+		return nil
+	}
+	return result
 }

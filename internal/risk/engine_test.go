@@ -40,3 +40,16 @@ func TestEngineThresholds(t *testing.T) {
 		}
 	}
 }
+
+// TestEngineRoundsFractionalContributions documents that the score follows the
+// stated severity x confidence model instead of silently truncating. 95 x 0.9
+// must score 86, not 85.
+func TestEngineRoundsFractionalContributions(t *testing.T) {
+	engine := New(Config{})
+	result := engine.Evaluate(context.Background(), nil, []core.Detection{
+		{RuleID: "R-1", Category: "test", Severity: 95, Confidence: 0.9, Message: "m"},
+	})
+	if result.Score != 86 {
+		t.Fatalf("score = %d, want 86", result.Score)
+	}
+}

@@ -25,7 +25,7 @@ import (
 	"zhiyuwaf/internal/core"
 	"zhiyuwaf/internal/dashboard"
 	"zhiyuwaf/internal/engine"
-	"zhiyuwaf/internal/firewall/nftables"
+	"zhiyuwaf/internal/firewall"
 	"zhiyuwaf/internal/geo"
 	"zhiyuwaf/internal/model"
 	"zhiyuwaf/internal/proxy"
@@ -66,7 +66,11 @@ func main() {
 		log.Fatalf("failed to init store: %v", err)
 	}
 	defer dbStore.Close()
-	log.Printf("database initialized at %s", cfg.Storage.Path)
+	if cfg.Storage.Type == "mysql" {
+		log.Printf("database initialized: mysql")
+	} else {
+		log.Printf("database initialized at %s", cfg.Storage.Path)
+	}
 
 	// Init geo rules table
 	if err := dbStore.InitGeoTable(); err != nil {
@@ -87,11 +91,12 @@ func main() {
 	// Initialize GeoIP resolver
 	geoResolver := geo.NewResolver()
 
-	// Initialize the V2 nftables manager. Failure degrades only kernel-level
-	// enforcement; application-layer WAF decisions continue to protect traffic.
-	hostFirewall := nftables.New()
+	// Initialize the platform host firewall. Off Linux this resolves to a Noop
+	// that reports itself degraded, so the binary builds and runs everywhere
+	// while only kernel-level enforcement is affected.
+	hostFirewall := firewall.Host()
 	if err := hostFirewall.Sync(context.Background()); err != nil {
-		log.Printf("warning: nftables firewall degraded: %v", err)
+		log.Printf("warning: host firewall degraded: %v", err)
 	}
 	if sqliteStore, ok := dbStore.(*store.Store); ok {
 		replayV2Blocklist(sqliteStore, hostFirewall)
@@ -355,6 +360,26 @@ func main() {
 			}
 		}()
 		go dbStore.CleanupOldLogs(cfg.Storage.LogRetentionDays)
+	}
+
+	// Periodic kernel/local reconciliation. The kernel is the enforcement source
+	// of truth, so re-read it regularly: otherwise elements deleted by external
+	// tooling, or expired in the kernel, would leave the local view stale.
+	if cfg.Firewall.ReconcileInterval > 0 {
+		go func() {
+			ticker := time.NewTicker(time.Duration(cfg.Firewall.ReconcileInterval) * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					if err := hostFirewall.Sync(ctx); err != nil {
+						log.Printf("warning: nftables reconcile failed: %v", err)
+					}
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
 	}
 
 	// Start config hot-reload (file watcher)
