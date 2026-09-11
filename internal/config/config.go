@@ -6,9 +6,50 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
+
+// MinJWTSecretLen is the shortest secret accepted for HS256 signing.
+const MinJWTSecretLen = 16
+
+// weakJWTSecrets holds placeholder values that must never sign dashboard
+// tokens. Every entry is public knowledge: they ship in defaults, sample
+// configs and deployment manifests, so an attacker can forge admin tokens
+// whenever one of them is live. Keys must be lower-case.
+var weakJWTSecrets = map[string]bool{
+	"zhiyu-waf-secret-change-me": true,
+	"change-me-in-production":    true,
+	"change-me":                  true,
+	"changeme":                   true,
+	"secret":                     true,
+	"password":                   true,
+	"jwt-secret":                 true,
+}
+
+// IsWeakJWTSecret reports whether secret is empty, a well-known placeholder,
+// or too short to be a credible HMAC key. It is exported so callers that
+// mutate the secret after Validate() — notably ZHIYU_WAF_JWT_SECRET handling —
+// can apply exactly the same policy.
+func IsWeakJWTSecret(secret string) bool {
+	trimmed := strings.TrimSpace(secret)
+	if len(trimmed) < MinJWTSecretLen {
+		return true
+	}
+	return weakJWTSecrets[strings.ToLower(trimmed)]
+}
+
+// EnsureStrongJWTSecret replaces a weak secret with a freshly generated one and
+// reports whether it had to. When it returns true the previous secret is gone,
+// so any session token already issued is invalidated.
+func (c *Config) EnsureStrongJWTSecret() bool {
+	if !IsWeakJWTSecret(c.Dashboard.JWTSecret) {
+		return false
+	}
+	c.Dashboard.JWTSecret = GenerateRandomSecret()
+	return true
+}
 
 type Config struct {
 	Proxy     ProxyConfig     `yaml:"proxy"`
@@ -16,8 +57,18 @@ type Config struct {
 	AI        AIConfig        `yaml:"ai"`
 	Engine    EngineConfig    `yaml:"engine"`
 	Storage   StorageConfig   `yaml:"storage"`
+	Firewall  FirewallConfig  `yaml:"firewall"`
 	SSH       SSHConfig       `yaml:"ssh"`
 	Alert     AlertConfig     `yaml:"alert"`
+}
+
+// FirewallConfig controls the host firewall integration. Kernel enforcement is
+// optional: when nftables is unavailable the WAF keeps protecting traffic at
+// the application layer and reports a degraded status.
+type FirewallConfig struct {
+	// ReconcileInterval is the number of seconds between kernel/local
+	// reconciliations. 0 disables the periodic reconciliation.
+	ReconcileInterval int `yaml:"reconcile_interval"`
 }
 
 type ProxyConfig struct {
@@ -179,6 +230,9 @@ func DefaultConfig() *Config {
 			Path:             "./data/zhiyu-waf.db",
 			LogRetentionDays: 30,
 		},
+		Firewall: FirewallConfig{
+			ReconcileInterval: 300,
+		},
 		SSH: SSHConfig{
 			Enabled:    false,
 			MaxFails:   5,
@@ -205,6 +259,20 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
+// Redacted returns a copy of the config with credential fields cleared, for
+// writing back to disk. A config file is frequently committed to version
+// control or mounted read-only, so the dashboard must never persist secrets:
+// they are supplied through the file, the environment, or the database.
+// The receiver is left untouched.
+func (c *Config) Redacted() Config {
+	out := *c
+	out.Dashboard.JWTSecret = ""
+	out.AI.Providers.Claude.APIKey = ""
+	out.AI.Providers.OpenAI.APIKey = ""
+	out.Alert.Email.Password = ""
+	return out
+}
+
 // GenerateRandomSecret creates a random 32-byte hex string for JWT signing.
 func GenerateRandomSecret() string {
 	b := make([]byte, 32)
@@ -228,9 +296,13 @@ func (c *Config) Validate() error {
 	if c.Proxy.WriteTimeout <= 0 {
 		c.Proxy.WriteTimeout = 30
 	}
-	if c.Dashboard.JWTSecret == "ZhiYu-WAF-secret-change-me" {
-		c.Dashboard.JWTSecret = GenerateRandomSecret()
-		log.Println("WARNING: JWT secret was default value, generated random secret (sessions will not persist across restarts)")
+	if c.Firewall.ReconcileInterval < 0 {
+		// Negative values are invalid; treat them as "disabled" rather than
+		// letting a typo turn into a hot reconcile loop.
+		c.Firewall.ReconcileInterval = 0
+	}
+	if c.EnsureStrongJWTSecret() {
+		log.Println("WARNING: dashboard.jwt_secret was empty or a well-known placeholder; generated a random secret (sessions will not persist across restarts)")
 	}
 	return nil
 }

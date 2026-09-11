@@ -432,8 +432,15 @@ func main() {
 
 func applyEnvOverrides(cfg *config.Config) {
 	if envSecret := os.Getenv("ZHIYU_WAF_JWT_SECRET"); envSecret != "" {
-		cfg.Dashboard.JWTSecret = envSecret
-		log.Printf("JWT secret loaded from environment")
+		// Validate() already swapped any placeholder for a random secret.
+		// Writing a weak value here would silently undo that protection and
+		// let anyone forge admin tokens, so refuse it loudly instead.
+		if config.IsWeakJWTSecret(envSecret) {
+			log.Printf("WARNING: ignoring ZHIYU_WAF_JWT_SECRET: it is empty, a well-known placeholder, or shorter than %d characters. Keeping the generated secret; sessions will not persist across restarts. Generate one with: openssl rand -hex 32", config.MinJWTSecretLen)
+		} else {
+			cfg.Dashboard.JWTSecret = envSecret
+			log.Printf("JWT secret loaded from environment")
+		}
 	}
 	if apiKey := os.Getenv("ZHIYU_WAF_OPENAI_API_KEY"); apiKey != "" {
 		cfg.AI.Providers.OpenAI.APIKey = apiKey

@@ -46,6 +46,14 @@ engine:
     requests_per_minute: 60
     burst_size: 10
 
+# Kernel enforcement is optional. When nftables is unavailable the WAF reports a
+# degraded firewall status and keeps protecting traffic at the application layer.
+firewall:
+  # Seconds between kernel/local reconciliations. The kernel is the enforcement
+  # source of truth, so the local block cache is rebuilt from it on each pass.
+  # Set to 0 to disable periodic reconciliation.
+  reconcile_interval: 300
+
 # SSH brute-force blocks use the same V2 nftables interface and local SQLite audit trail.
 ssh:
   enabled: true
@@ -54,4 +62,11 @@ ssh:
   ban_minutes: 30
 
 storage:
+  # "sqlite" (default, zero dependency) or "mysql".
+  type: "sqlite"
   path: "./data/zhiyu-waf.db"
+  log_retention_days: 30
+  # MySQL / MariaDB: set type to "mysql" and provide the DSN.
+  # dsn: "zhiyu:secret@tcp(127.0.0.1:3306)/zhiyu_waf?parseTime=true&charset=utf8mb4"
+  # max_open_conns: 25
+  # max_idle_conns: 10
