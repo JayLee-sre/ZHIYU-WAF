@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -62,7 +64,14 @@ func (s *Server) LoadAISettingsFromDB() {
 		s.cfg.AI.Providers.OpenAI.Model = v
 	}
 	if v, ok := m["ai_openai_base_url"]; ok {
-		s.cfg.AI.Providers.OpenAI.BaseURL = v
+		// A stored value that is not an HTTP endpoint could have been written
+		// before validation existed; refusing to load it keeps startup from
+		// wiring the API key to an unexpected destination.
+		if err := validateAIBaseURL(v); err != nil {
+			log.Printf("ignoring invalid stored ai_openai_base_url: %v", err)
+		} else {
+			s.cfg.AI.Providers.OpenAI.BaseURL = strings.TrimSpace(v)
+		}
 	}
 
 	log.Printf("AI settings loaded from DB: enabled=%v provider=%s", s.cfg.AI.Enabled, s.cfg.AI.Provider)
@@ -121,8 +130,14 @@ func (s *Server) handleUpdateAIProvider(w http.ResponseWriter, r *http.Request) 
 			s.store.SetSetting("ai_openai_model", v)
 		}
 		if v, ok := update["base_url"].(string); ok {
-			s.cfg.AI.Providers.OpenAI.BaseURL = v
-			s.store.SetSetting("ai_openai_base_url", v)
+			if err := validateAIBaseURL(v); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			trimmed := strings.TrimSpace(v)
+			warnPlaintextAIBaseURL(trimmed)
+			s.cfg.AI.Providers.OpenAI.BaseURL = trimmed
+			s.store.SetSetting("ai_openai_base_url", trimmed)
 		}
 	default:
 		http.Error(w, `{"error":"unknown provider"}`, http.StatusBadRequest)
@@ -133,13 +148,52 @@ func (s *Server) handleUpdateAIProvider(w http.ResponseWriter, r *http.Request) 
 	if s.OnAIConfigChanged != nil {
 		s.OnAIConfigChanged()
 	}
-	s.recordAudit("admin", dashboardClientIP(r), "ai_provider_update", "success", "provider="+name)
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "ai_provider_update", "success", "provider="+name)
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 }
 
 func isMaskedAPIKey(key string) bool {
 	return strings.HasPrefix(key, "****")
+}
+
+// validateAIBaseURL rejects provider base URLs that are not plain HTTP
+// endpoints. The value decides where the dashboard sends the provider API key,
+// so a scheme the HTTP client would resolve differently (file:, gopher:, unix:)
+// must never be accepted, and a URL without a host is unusable as a destination.
+func validateAIBaseURL(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("Base URL 格式无效")
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return fmt.Errorf("Base URL 必须以 http:// 或 https:// 开头")
+	}
+	if parsed.Host == "" {
+		return fmt.Errorf("Base URL 缺少主机名")
+	}
+	return nil
+}
+
+// warnPlaintextAIBaseURL logs when a base URL would send the provider API key
+// over an unencrypted connection to a host outside the local network.
+func warnPlaintextAIBaseURL(raw string) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "http" {
+		return
+	}
+	host := parsed.Hostname()
+	if host == "localhost" {
+		return
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate()) {
+		return
+	}
+	log.Printf("warning: AI base URL %q uses plain HTTP; the provider API key will be sent unencrypted", raw)
 }
 
 func (s *Server) handleUpdateAIGlobal(w http.ResponseWriter, r *http.Request) {
@@ -196,7 +250,7 @@ func (s *Server) handleUpdateAIGlobal(w http.ResponseWriter, r *http.Request) {
 	if s.OnAIConfigChanged != nil {
 		s.OnAIConfigChanged()
 	}
-	s.recordAudit("admin", dashboardClientIP(r), "ai_global_update", "success", "provider="+s.cfg.AI.Provider)
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "ai_global_update", "success", "provider="+s.cfg.AI.Provider)
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 }

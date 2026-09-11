@@ -91,6 +91,13 @@ func (s *Server) handleSetupApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Validate before anything is applied so a bad value cannot leave the setup
+	// half-completed.
+	if err := validateAIBaseURL(req.AIBaseURL); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
 	// Update password if provided and keep the legacy setup key and the
 	// administrators' user record synchronized.
 	if req.Password != "" && len(req.Password) >= 12 {
@@ -121,7 +128,9 @@ func (s *Server) handleSetupApply(w http.ResponseWriter, r *http.Request) {
 		s.cfg.AI.Providers.OpenAI.Model = req.AIModel
 	}
 	if req.AIBaseURL != "" {
-		s.cfg.AI.Providers.OpenAI.BaseURL = req.AIBaseURL
+		trimmed := strings.TrimSpace(req.AIBaseURL)
+		warnPlaintextAIBaseURL(trimmed)
+		s.cfg.AI.Providers.OpenAI.BaseURL = trimmed
 	}
 
 	// Apply engine config
@@ -178,7 +187,7 @@ func (s *Server) handleSetupApply(w http.ResponseWriter, r *http.Request) {
 		s.OnAIConfigChanged()
 	}
 
-	s.recordAudit("admin", dashboardClientIP(r), "setup_completed", "success", "")
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "setup_completed", "success", "")
 	log.Println("setup: configuration applied successfully")
 
 	// Auto-login: generate JWT so user doesn't need to re-enter password

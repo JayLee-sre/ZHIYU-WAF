@@ -286,8 +286,8 @@ func TestIntegrationSettingsFlow(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	// Update settings (PUT, not POST)
-	settings := map[string]string{"test_key": "test_value"}
+	// Update settings (PUT, not POST). ai_enabled is on the writable allowlist.
+	settings := map[string]string{"ai_enabled": "true"}
 	body, _ := json.Marshal(settings)
 	req, _ := http.NewRequest("PUT", ts.URL+"/api/v1/settings", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -298,6 +298,20 @@ func TestIntegrationSettingsFlow(t *testing.T) {
 		t.Fatalf("update settings failed (%d): %s", resp.StatusCode, string(b))
 	}
 	resp.Body.Close()
+
+	// The value round-trips through the settings endpoint.
+	resp = authGet(t, ts.URL+"/api/v1/settings", token)
+	if resp.StatusCode != 200 {
+		t.Fatalf("get settings after update failed: %d", resp.StatusCode)
+	}
+	var saved map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&saved); err != nil {
+		t.Fatalf("decode settings: %v", err)
+	}
+	resp.Body.Close()
+	if saved["ai_enabled"] != "true" {
+		t.Fatalf("settings update did not persist: %#v", saved)
+	}
 }
 
 func TestIntegrationAdminLegacyPasswordRepairsStaleUserHash(t *testing.T) {
