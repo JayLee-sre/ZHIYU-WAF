@@ -41,9 +41,8 @@ func New(trusted []string) (*Resolver, error) {
 }
 
 // Resolve returns the direct peer unless that peer is configured as trusted.
-// For a trusted peer, the first syntactically valid X-Forwarded-For value is
-// preferred, then X-Real-IP. This matches common reverse proxy behavior while
-// keeping arbitrary public clients from selecting an identity.
+// Forwarding headers are consulted only for a trusted peer, so a public client
+// can never choose the address the WAF attributes its traffic to.
 func (r *Resolver) Resolve(request *http.Request) net.IP {
 	if request == nil {
 		return nil
@@ -52,12 +51,46 @@ func (r *Resolver) Resolve(request *http.Request) net.IP {
 	if peer == nil || !r.isTrusted(peer) {
 		return peer
 	}
-	for _, item := range strings.Split(request.Header.Get("X-Forwarded-For"), ",") {
-		if ip := net.ParseIP(strings.TrimSpace(item)); ip != nil {
-			return ip
+	return FromForwardedHeaders(request.Header, peer, r.isTrusted)
+}
+
+// FromForwardedHeaders selects the client address from the forwarding headers of
+// a request whose direct peer is already known to be trusted.
+//
+// The X-Forwarded-For chain is walked from the right-most entry leftwards. Every
+// hop appends the address it observed — nginx's $proxy_add_x_forwarded_for does
+// exactly this — so the right-most entries are the ones written by
+// infrastructure we trust, and the first address we do not trust is the closest
+// client we can actually vouch for.
+//
+// Reading the left-most entry instead would let any client prepend an arbitrary
+// address and thereby pick its own identity in the WAF's eyes, which defeats IP
+// blocking, rate limiting and audit attribution.
+//
+// peer is returned when no forwarded address can be attributed to a client.
+func FromForwardedHeaders(header http.Header, peer net.IP, isTrusted func(net.IP) bool) net.IP {
+	entries := strings.Split(header.Get("X-Forwarded-For"), ",")
+	for i := len(entries) - 1; i >= 0; i-- {
+		raw := strings.TrimSpace(entries[i])
+		if raw == "" {
+			continue
 		}
+		ip := net.ParseIP(raw)
+		if ip == nil {
+			// A malformed hop means everything further left was written by
+			// something we cannot identify, so stop rather than trust it.
+			return peer
+		}
+		if isTrusted(ip) {
+			continue
+		}
+		return ip
 	}
-	if ip := net.ParseIP(strings.TrimSpace(request.Header.Get("X-Real-IP"))); ip != nil {
+
+	// X-Real-IP is a single-value fallback for proxies that do not emit
+	// X-Forwarded-For at all. It is only reached when the chain above yielded
+	// nothing, and is ignored when it names a trusted hop.
+	if ip := net.ParseIP(strings.TrimSpace(header.Get("X-Real-IP"))); ip != nil && !isTrusted(ip) {
 		return ip
 	}
 	return peer

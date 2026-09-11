@@ -572,7 +572,9 @@ func (h *Handler) serveBlockedHTTP(w http.ResponseWriter, result *engine.Detecti
 	log.Printf("BLOCKED %s [%s] %s: %s", result.RuleID, result.Severity, result.RuleName, result.Message)
 }
 
-// extractRealClientIPFromReq gets the real client IP, checking X-Forwarded-For / X-Real-IP
+// resolveClientIP returns the address used for detection, logging and firewall
+// decisions. A configured trusted-proxy resolver wins; otherwise the
+// loopback-only fallback applies.
 func (h *Handler) resolveClientIP(r *http.Request) string {
 	h.mu.RLock()
 	resolver := h.clientIPResolver
@@ -597,46 +599,21 @@ func observationPersistenceDecision(decision *core.Decision, observeOnly bool) *
 	return &observed
 }
 
+// extractRealClientIPFromReq is the fallback used when no trusted-proxy resolver
+// is configured. Forwarding headers are honoured only for a loopback peer —
+// mirroring the default trusted_proxies configuration — and the chain is
+// resolved right-to-left so a client cannot choose its own address.
 func extractRealClientIPFromReq(r *http.Request) string {
-	peerIP := r.RemoteAddr
-	if host, _, err := net.SplitHostPort(peerIP); err == nil {
-		peerIP = host
+	host := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
 	}
-	if !isLoopbackIP(peerIP) {
-		return peerIP
+	peer := net.ParseIP(host)
+	if peer == nil || !peer.IsLoopback() {
+		return host
 	}
-
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := splitCommaList(xff)
-		ip := parts[0]
-		if ip != "" && !isLoopbackIP(ip) {
-			return ip
-		}
-	}
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		ip := trimSpace(xri)
-		if ip != "" && !isLoopbackIP(ip) {
-			return ip
-		}
-	}
-	return peerIP
-}
-
-func isLoopbackIP(ip string) bool {
-	parsed := net.ParseIP(ip)
-	return parsed != nil && parsed.IsLoopback()
-}
-
-func splitCommaList(s string) []string {
-	var parts []string
-	start := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == ',' {
-			parts = append(parts, trimSpace(s[start:i]))
-			start = i + 1
-		}
-	}
-	return append(parts, trimSpace(s[start:]))
+	isLoopback := func(ip net.IP) bool { return ip.IsLoopback() }
+	return clientip.FromForwardedHeaders(r.Header, peer, isLoopback).String()
 }
 
 func trimSpace(s string) string {

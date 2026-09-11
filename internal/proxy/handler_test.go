@@ -36,6 +36,19 @@ func TestExtractRealClientIPTrustsLocalProxyHeaders(t *testing.T) {
 	}
 }
 
+// A client that prepends its own address must not displace the address the
+// trusted local proxy appended, otherwise it can choose which IP gets blocked.
+func TestExtractRealClientIPIgnoresClientPrependedEntry(t *testing.T) {
+	req := httptestRequest("GET", "/", nil)
+	req.Header.Set("X-Forwarded-For", "1.1.1.1, 203.0.113.10")
+	req.RemoteAddr = "127.0.0.1:12345"
+
+	got := extractRealClientIPFromReq(req)
+	if got != "203.0.113.10" {
+		t.Fatalf("expected proxy-appended client IP, got %q", got)
+	}
+}
+
 func TestBuildParsedRequestRejectsOversizedBody(t *testing.T) {
 	handler := NewHandler("127.0.0.1:80", engine.NewPipeline(engine.NewRuleSet(), 60, 10), 30, 30)
 	body := bytes.NewReader(bytes.Repeat([]byte("a"), int(maxInspectableBodyBytes)+1))
