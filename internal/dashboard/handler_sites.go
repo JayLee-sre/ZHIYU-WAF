@@ -31,7 +31,7 @@ func (s *Server) handleCreateSite(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"failed to create site"}`, http.StatusInternalServerError)
 		return
 	}
-	s.afterSiteChanged("site_create", site.ID)
+	s.afterSiteChanged(r, "site_create", site.ID)
 	writeJSON(w, http.StatusCreated, site)
 }
 
@@ -45,7 +45,7 @@ func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"failed to update site"}`, http.StatusInternalServerError)
 		return
 	}
-	s.afterSiteChanged("site_update", site.ID)
+	s.afterSiteChanged(r, "site_update", site.ID)
 	writeJSON(w, http.StatusOK, site)
 }
 
@@ -55,7 +55,7 @@ func (s *Server) handleDeleteSite(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"failed to delete site"}`, http.StatusInternalServerError)
 		return
 	}
-	s.afterSiteChanged("site_delete", id)
+	s.afterSiteChanged(r, "site_delete", id)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
@@ -94,11 +94,11 @@ func (s *Server) decodeSite(w http.ResponseWriter, r *http.Request) (model.Site,
 	return site, true
 }
 
-func (s *Server) afterSiteChanged(action, id string) {
+func (s *Server) afterSiteChanged(r *http.Request, action, id string) {
 	if s.OnSitesChanged != nil {
 		s.OnSitesChanged()
 	}
-	s.recordAudit("admin", "", action, "success", "site="+id)
+	s.recordAudit(auditActor(r), dashboardClientIP(r), action, "success", "site="+id)
 }
 
 func normalizeSiteDomains(domains []string) []string {

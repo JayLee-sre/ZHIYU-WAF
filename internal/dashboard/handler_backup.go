@@ -21,13 +21,13 @@ type BackupData struct {
 }
 
 var sensitiveSettings = map[string]bool{
-	"admin_password_hash":   true,
-	"license_token":         true,
-	"license_key":           true,
-	"license_machine_id":    true,
-	"license_grace_until":   true,
-	"ai_openai_api_key":     true,
-	"threatintel_api_key":   true,
+	"admin_password_hash": true,
+	"license_token":       true,
+	"license_key":         true,
+	"license_machine_id":  true,
+	"license_grace_until": true,
+	"ai_openai_api_key":   true,
+	"threatintel_api_key": true,
 }
 
 func (s *Server) handleExportBackup(w http.ResponseWriter, r *http.Request) {
@@ -73,7 +73,7 @@ func (s *Server) handleExportBackup(w http.ResponseWriter, r *http.Request) {
 		Settings:   cleanSettings,
 	}
 
-	s.recordAudit("admin", dashboardClientIP(r), "backup_export", "success", "configuration exported")
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "backup_export", "success", "configuration exported")
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", "attachment; filename=zhiyu-waf-backup-"+time.Now().Format("20060102")+".json")
@@ -164,7 +164,7 @@ func (s *Server) handleImportBackup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.recordAudit("admin", dashboardClientIP(r), "backup_import", "success",
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "backup_import", "success",
 		fmt.Sprintf("rules=%d ips=%d sites=%d", imported["rules"], imported["ip_entries"], imported["sites"]))
 
 	log.Printf("backup import: %+v, errors: %d", imported, len(errors))

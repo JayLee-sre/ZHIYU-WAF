@@ -45,7 +45,7 @@ func (s *Server) handleAddIP(w http.ResponseWriter, r *http.Request) {
 	if s.OnIPListChanged != nil {
 		s.OnIPListChanged()
 	}
-	s.recordAudit("admin", dashboardClientIP(r), "ip_add", "success", entry.IPAddress+" "+entry.ListType)
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "ip_add", "success", entry.IPAddress+" "+entry.ListType)
 
 	writeJSON(w, http.StatusCreated, entry)
 }
@@ -59,7 +59,7 @@ func (s *Server) handleRemoveIP(w http.ResponseWriter, r *http.Request) {
 	if s.OnIPListChanged != nil {
 		s.OnIPListChanged()
 	}
-	s.recordAudit("admin", dashboardClientIP(r), "ip_remove", "success", "id="+id)
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "ip_remove", "success", "id="+id)
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
@@ -120,7 +120,7 @@ func (s *Server) handleBatchAddIP(w http.ResponseWriter, r *http.Request) {
 		s.OnIPListChanged()
 	}
 
-	s.recordAudit("admin", dashboardClientIP(r), "ip_batch_import", "success",
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "ip_batch_import", "success",
 		fmt.Sprintf("type=%s imported=%d skipped=%d", req.ListType, imported, skipped))
 
 	writeJSON(w, http.StatusOK, map[string]int{"imported": imported, "skipped": skipped})

@@ -41,7 +41,7 @@ func (s *Server) handleAddGeoRule(w http.ResponseWriter, r *http.Request) {
 	if s.OnGeoRulesChanged != nil {
 		s.OnGeoRulesChanged()
 	}
-	s.recordAudit("admin", dashboardClientIP(r), "geo_add", "success", rule.Country+" "+rule.Action)
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "geo_add", "success", rule.Country+" "+rule.Action)
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
 
@@ -73,6 +73,6 @@ func (s *Server) handleRemoveGeoRule(w http.ResponseWriter, r *http.Request) {
 	if s.OnGeoRulesChanged != nil {
 		s.OnGeoRulesChanged()
 	}
-	s.recordAudit("admin", dashboardClientIP(r), "geo_remove", "success", "id="+id)
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "geo_remove", "success", "id="+id)
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }

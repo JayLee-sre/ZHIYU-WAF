@@ -38,7 +38,7 @@ func (s *Server) handleCreateRule(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"failed to create rule"}`, http.StatusInternalServerError)
 		return
 	}
-	s.afterRulesChanged("rule_create", rule.ID)
+	s.afterRulesChanged(r, "rule_create", rule.ID)
 
 	writeJSON(w, http.StatusCreated, rule)
 }
@@ -60,7 +60,7 @@ func (s *Server) handleUpdateRule(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"failed to update rule"}`, http.StatusInternalServerError)
 		return
 	}
-	s.afterRulesChanged("rule_update", rule.ID)
+	s.afterRulesChanged(r, "rule_update", rule.ID)
 
 	writeJSON(w, http.StatusOK, rule)
 }
@@ -71,7 +71,7 @@ func (s *Server) handleDeleteRule(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"failed to delete rule"}`, http.StatusInternalServerError)
 		return
 	}
-	s.afterRulesChanged("rule_delete", id)
+	s.afterRulesChanged(r, "rule_delete", id)
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
@@ -99,11 +99,11 @@ func (s *Server) validateRulePayload(w http.ResponseWriter, rule *model.Rule) bo
 	return true
 }
 
-func (s *Server) afterRulesChanged(action, id string) {
+func (s *Server) afterRulesChanged(r *http.Request, action, id string) {
 	if s.OnRulesChanged != nil {
 		s.OnRulesChanged()
 	}
-	s.recordAudit("admin", "", action, "success", "rule="+id)
+	s.recordAudit(auditActor(r), dashboardClientIP(r), action, "success", "rule="+id)
 }
 
 // handleTestRule tests a rule pattern against sample input.
@@ -125,8 +125,8 @@ func (s *Server) handleTestRule(w http.ResponseWriter, r *http.Request) {
 	re, err := regexp.Compile(req.Pattern)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{
-			"error":  "invalid pattern: " + err.Error(),
-			"match":  false,
+			"error": "invalid pattern: " + err.Error(),
+			"match": false,
 		})
 		return
 	}

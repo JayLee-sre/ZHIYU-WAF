@@ -96,6 +96,6 @@ func (s *Server) handleReloadCerts(w http.ResponseWriter, r *http.Request) {
 	if s.OnCertReload != nil {
 		s.OnCertReload()
 	}
-	s.recordAudit("admin", dashboardClientIP(r), "cert_reload", "success", "certificates reloaded")
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "cert_reload", "success", "certificates reloaded")
 	writeJSON(w, http.StatusOK, map[string]string{"message": "certificates reloaded"})
 }

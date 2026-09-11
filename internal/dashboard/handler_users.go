@@ -88,7 +88,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.recordAudit("admin", dashboardClientIP(r), "user_create", "success", "username="+req.Username+" role="+req.Role)
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "user_create", "success", "username="+req.Username+" role="+req.Role)
 	log.Printf("user created: %s (role: %s)", req.Username, req.Role)
 
 	writeJSON(w, http.StatusCreated, map[string]string{"id": user.ID, "status": "created"})
@@ -123,7 +123,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.recordAudit("admin", dashboardClientIP(r), "user_delete", "success", "user_id="+id)
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "user_delete", "success", "user_id="+id)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
@@ -157,6 +157,6 @@ func (s *Server) handleUpdateUserPassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	s.recordAudit("admin", dashboardClientIP(r), "user_password_change", "success", "user_id="+id)
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "user_password_change", "success", "user_id="+id)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "password_updated"})
 }

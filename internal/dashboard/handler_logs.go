@@ -108,7 +108,7 @@ func (s *Server) handleMarkLogFalsePositive(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	s.recordAudit("admin", dashboardClientIP(r), "ai_false_positive", "success", "log="+id+" ip="+logEntry.ClientIP)
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "ai_false_positive", "success", "log="+id+" ip="+logEntry.ClientIP)
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"status":        "updated",
 		"add_whitelist": body.AddWhitelist,
@@ -121,7 +121,7 @@ func (s *Server) handleMarkLogReviewed(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"failed to mark log"}`, http.StatusInternalServerError)
 		return
 	}
-	s.recordAudit("admin", dashboardClientIP(r), "ai_review", "success", "log="+id)
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "ai_review", "success", "log="+id)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 }
 

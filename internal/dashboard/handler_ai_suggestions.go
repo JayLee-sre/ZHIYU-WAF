@@ -90,6 +90,6 @@ func (s *Server) handlePromoteAISuggestion(w http.ResponseWriter, r *http.Reques
 	if s.OnRulesChanged != nil {
 		s.OnRulesChanged()
 	}
-	s.recordAudit("admin", dashboardClientIP(r), "ai_rule_promote", "success", "rule="+rule.ID)
+	s.recordAudit(auditActor(r), dashboardClientIP(r), "ai_rule_promote", "success", "rule="+rule.ID)
 	writeJSON(w, http.StatusCreated, rule)
 }
