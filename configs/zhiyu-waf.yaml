@@ -21,6 +21,10 @@ dashboard:
   cors_origins:
     - "http://localhost:9090"
     - "http://127.0.0.1:9090"
+  # The unauthenticated Prometheus endpoint is restricted to local callers by
+  # default, because listen_addr binds every interface. Set true only when a
+  # remote scraper cannot reach the host through a local agent.
+  metrics_public: false
 
 # AI is optional, asynchronous, and fail-open. The V2 core never requires an external API.
 ai:

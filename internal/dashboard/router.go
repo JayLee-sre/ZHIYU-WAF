@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 )
 
@@ -18,7 +17,6 @@ func (s *Server) setupRouter() *chi.Mux {
 
 	r.Use(RedactedRequestLogger)
 	r.Use(RecoveryMiddleware)
-	r.Use(middleware.RealIP)
 
 	allowCreds := true
 	for _, o := range s.cfg.Dashboard.CORSOrigins {
@@ -39,8 +37,14 @@ func (s *Server) setupRouter() *chi.Mux {
 	// Health check (no auth required)
 	r.Get("/health", s.handleHealth)
 
-	// Prometheus metrics (no auth required)
-	r.Get("/metrics", s.handleMetrics)
+	// Prometheus metrics (no auth required). The endpoint is unauthenticated and
+	// the dashboard binds every interface by default, so it stays restricted to
+	// local callers unless metrics_public is explicitly enabled.
+	if s.cfg.Dashboard.MetricsPublic {
+		r.Get("/metrics", s.handleMetrics)
+	} else {
+		r.With(RequireLocalCaller).Get("/metrics", s.handleMetrics)
+	}
 
 	// Auth
 	r.Post("/api/v1/auth/login", s.handleLogin)
@@ -50,18 +54,31 @@ func (s *Server) setupRouter() *chi.Mux {
 	r.Post("/api/v1/setup/password", s.handleSetupPassword)
 	r.Post("/api/v1/setup/apply", s.handleSetupApply)
 
-	// Protected routes
+	// Protected routes.
+	//
+	// Authorisation is grouped by what the operation can affect, not by URL
+	// prefix, so that a read-only account cannot reach a mutating handler by
+	// finding an unguarded path:
+	//
+	//   viewer   — read the security picture (dashboard, logs, events, stats).
+	//   operator — viewer plus day-to-day WAF operations (rules, IP lists,
+	//              geo rules, sites, threat intel, log review).
+	//   admin    — operator plus configuration, credentials and trust material
+	//              (settings, AI provider keys, backups, certificates, users).
 	r.Group(func(r chi.Router) {
 		r.Use(JWTAuthFunc(func() string { return s.cfg.Dashboard.JWTSecret }))
+		// Every protected route requires a recognised role, so a token carrying
+		// an unknown or missing role cannot fall through to the role-agnostic
+		// read routes.
+		r.Use(RequireRole("admin", "operator", "viewer"))
 
+		// ---- Read-only: every authenticated role ----
 		// V2 API: unified REST JSON contract for Dashboard and CLI clients.
 		r.Get("/api/v1/dashboard/summary", s.handleV2DashboardSummary)
 		r.Get("/api/v1/dashboard/timeseries", s.handleV2DashboardTimeSeries)
 		r.Get("/api/v1/events", s.handleV2ListEvents)
 		r.Get("/api/v1/events/{id}", s.handleV2GetEvent)
 		r.Get("/api/v1/blocked-ips", s.handleV2ListBlockedIPs)
-		r.Post("/api/v1/blocked-ips", s.handleV2CreateBlockedIP)
-		r.Delete("/api/v1/blocked-ips/{id}", s.handleV2DeleteBlockedIP)
 		r.Get("/api/v1/system/status", s.handleV2SystemStatus)
 
 		// Health (authenticated, detailed)
@@ -74,76 +91,93 @@ func (s *Server) setupRouter() *chi.Mux {
 		r.Get("/api/v1/logs", s.handleListLogs)
 		r.Get("/api/v1/logs/export", s.handleExportLogs)
 		r.Get("/api/v1/logs/{id}", s.handleGetLog)
-		r.Post("/api/v1/logs/{id}/reviewed", s.handleMarkLogReviewed)
-		r.Post("/api/v1/logs/{id}/false-positive", s.handleMarkLogFalsePositive)
-		r.Get("/api/v1/audit/events", s.handleListAuditEvents)
 
-		// Rules
+		// Rules / IP list / geo rules / sites (read)
 		r.Get("/api/v1/rules", s.handleListRules)
-		r.Post("/api/v1/rules", s.handleCreateRule)
-		r.Post("/api/v1/rules/test", s.handleTestRule)
-		r.Post("/api/v1/rules/preview", s.handleRulePreview)
-		r.Put("/api/v1/rules/{id}", s.handleUpdateRule)
-		r.Delete("/api/v1/rules/{id}", s.handleDeleteRule)
-
-		// IP List
 		r.Get("/api/v1/iplist", s.handleListIP)
-		r.Post("/api/v1/iplist", s.handleAddIP)
-		r.Post("/api/v1/iplist/batch", s.handleBatchAddIP)
 		r.Get("/api/v1/iplist/export", s.handleExportIPList)
-		r.Delete("/api/v1/iplist/{id}", s.handleRemoveIP)
-
-		// Geo-blocking is a free V2 feature.
 		r.Get("/api/v1/geo/rules", s.handleListGeoRules)
-		r.Post("/api/v1/geo/rules", s.handleAddGeoRule)
-		r.Put("/api/v1/geo/rules/{id}", s.handleUpdateGeoRule)
-		r.Delete("/api/v1/geo/rules/{id}", s.handleRemoveGeoRule)
-
-		// Threat Intelligence
-		r.Get("/api/v1/threatintel/status", s.handleGetThreatIntelStatus)
-		r.Post("/api/v1/threatintel/sync", s.handleSyncThreatIntel)
-		r.Put("/api/v1/threatintel/config", s.handleUpdateThreatIntelConfig)
-
-		// V2 site API uses integer SQLite identities and monitor/protect/emergency modes.
 		r.Get("/api/v1/sites", s.handleV2ListSites)
-		r.Post("/api/v1/sites", s.handleV2CreateSite)
-		r.Put("/api/v1/sites/{id}", s.handleV2UpdateSite)
-		r.Delete("/api/v1/sites/{id}", s.handleV2DeleteSite)
-		r.Get("/api/v1/ai/providers", s.handleGetAIProviders)
-		r.Put("/api/v1/ai/providers/{name}", s.handleUpdateAIProvider)
-		r.Put("/api/v1/ai/global", s.handleUpdateAIGlobal)
-		r.Post("/api/v1/ai/test", s.handleTestAI)
-		r.Get("/api/v1/ai/stats", s.handleGetAIStats)
-		r.Get("/api/v1/ai/usage", s.handleGetAIUsage)
-		r.Get("/api/v1/ai/suggestions", s.handleListAISuggestions)
-		r.Post("/api/v1/ai/suggestions/promote", s.handlePromoteAISuggestion)
-		r.Post("/api/v1/ai/generate-rule", s.handleGenerateRule)
-		r.Get("/api/v1/ai/threat-profile", s.handleThreatProfile)
 
 		// SSH monitoring
 		r.Get("/api/v1/ssh/stats", s.handleGetSSHStats)
 		r.Get("/api/v1/ssh/events", s.handleListSSHEvents)
 
-		// Auth management
+		// Auth management: any authenticated user may rotate their own password.
 		r.Post("/api/v1/auth/password", s.handleChangePassword)
 
-		// Settings
-		r.Get("/api/v1/settings", s.handleGetSettings)
-		r.Put("/api/v1/settings", s.handleUpdateSettings)
-		r.Post("/api/v1/config/reload", s.handleReloadConfig)
-		r.Post("/api/v1/system/update/check", s.handleCheckGitHubUpdate)
+		// ---- Operator and admin: operate the WAF ----
+		r.Group(func(r chi.Router) {
+			r.Use(RequireRole("admin", "operator"))
 
-		// Backup / Restore
-		r.Get("/api/v1/backup/export", s.handleExportBackup)
-		r.Post("/api/v1/backup/import", s.handleImportBackup)
+			r.Get("/api/v1/audit/events", s.handleListAuditEvents)
+			r.Get("/api/v1/threatintel/status", s.handleGetThreatIntelStatus)
+			r.Get("/api/v1/settings", s.handleGetSettings)
 
-		// Certificates
-		r.Get("/api/v1/certs", s.handleListCerts)
-		r.Post("/api/v1/certs/reload", s.handleReloadCerts)
+			r.Post("/api/v1/blocked-ips", s.handleV2CreateBlockedIP)
+			r.Delete("/api/v1/blocked-ips/{id}", s.handleV2DeleteBlockedIP)
 
-		// User Management (admin only)
+			r.Post("/api/v1/logs/{id}/reviewed", s.handleMarkLogReviewed)
+			r.Post("/api/v1/logs/{id}/false-positive", s.handleMarkLogFalsePositive)
+
+			// Rules
+			r.Post("/api/v1/rules", s.handleCreateRule)
+			r.Post("/api/v1/rules/test", s.handleTestRule)
+			r.Post("/api/v1/rules/preview", s.handleRulePreview)
+			r.Put("/api/v1/rules/{id}", s.handleUpdateRule)
+			r.Delete("/api/v1/rules/{id}", s.handleDeleteRule)
+
+			// IP List
+			r.Post("/api/v1/iplist", s.handleAddIP)
+			r.Post("/api/v1/iplist/batch", s.handleBatchAddIP)
+			r.Delete("/api/v1/iplist/{id}", s.handleRemoveIP)
+
+			// Geo-blocking is a free V2 feature.
+			r.Post("/api/v1/geo/rules", s.handleAddGeoRule)
+			r.Put("/api/v1/geo/rules/{id}", s.handleUpdateGeoRule)
+			r.Delete("/api/v1/geo/rules/{id}", s.handleRemoveGeoRule)
+
+			// Threat Intelligence
+			r.Post("/api/v1/threatintel/sync", s.handleSyncThreatIntel)
+			r.Put("/api/v1/threatintel/config", s.handleUpdateThreatIntelConfig)
+
+			// V2 site API uses integer SQLite identities and monitor/protect/emergency modes.
+			r.Post("/api/v1/sites", s.handleV2CreateSite)
+			r.Put("/api/v1/sites/{id}", s.handleV2UpdateSite)
+			r.Delete("/api/v1/sites/{id}", s.handleV2DeleteSite)
+		})
+
+		// ---- Admin only: configuration, credentials and trust material ----
 		r.Group(func(r chi.Router) {
 			r.Use(RequireRole("admin"))
+
+			// Settings
+			r.Put("/api/v1/settings", s.handleUpdateSettings)
+			r.Post("/api/v1/config/reload", s.handleReloadConfig)
+			r.Post("/api/v1/system/update/check", s.handleCheckGitHubUpdate)
+
+			// AI provider configuration carries API credentials; the read side
+			// exposes the configured base URL, so it stays admin-only too.
+			r.Get("/api/v1/ai/providers", s.handleGetAIProviders)
+			r.Put("/api/v1/ai/providers/{name}", s.handleUpdateAIProvider)
+			r.Put("/api/v1/ai/global", s.handleUpdateAIGlobal)
+			r.Post("/api/v1/ai/test", s.handleTestAI)
+			r.Get("/api/v1/ai/stats", s.handleGetAIStats)
+			r.Get("/api/v1/ai/usage", s.handleGetAIUsage)
+			r.Get("/api/v1/ai/suggestions", s.handleListAISuggestions)
+			r.Post("/api/v1/ai/suggestions/promote", s.handlePromoteAISuggestion)
+			r.Post("/api/v1/ai/generate-rule", s.handleGenerateRule)
+			r.Get("/api/v1/ai/threat-profile", s.handleThreatProfile)
+
+			// Backup / Restore: a backup is a complete copy of the deployment.
+			r.Get("/api/v1/backup/export", s.handleExportBackup)
+			r.Post("/api/v1/backup/import", s.handleImportBackup)
+
+			// Certificates
+			r.Get("/api/v1/certs", s.handleListCerts)
+			r.Post("/api/v1/certs/reload", s.handleReloadCerts)
+
+			// User Management
 			r.Get("/api/v1/users", s.handleListUsers)
 			r.Post("/api/v1/users", s.handleCreateUser)
 			r.Delete("/api/v1/users/{id}", s.handleDeleteUser)

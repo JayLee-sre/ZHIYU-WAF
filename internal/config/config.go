@@ -92,6 +92,11 @@ type DashboardConfig struct {
 	CORSOrigins []string `yaml:"cors_origins"`
 	TLSCertFile string   `yaml:"tls_cert_file"`
 	TLSKeyFile  string   `yaml:"tls_key_file"`
+	// MetricsPublic publishes the unauthenticated Prometheus endpoint to every
+	// caller that can reach listen_addr. It defaults to false: the dashboard
+	// binds all interfaces by default and metrics are operational data. Enable
+	// it only when a remote scraper cannot reach the host any other way.
+	MetricsPublic bool `yaml:"metrics_public"`
 }
 
 type AIConfig struct {
@@ -180,9 +185,10 @@ func DefaultConfig() *Config {
 			WriteTimeout:   30,
 		},
 		Dashboard: DashboardConfig{
-			ListenAddr:  ":9090",
-			JWTSecret:   "ZhiYu-WAF-secret-change-me",
-			CORSOrigins: []string{"http://localhost:9090"},
+			ListenAddr:    ":9090",
+			JWTSecret:     "ZhiYu-WAF-secret-change-me",
+			CORSOrigins:   []string{"http://localhost:9090"},
+			MetricsPublic: false,
 		},
 		AI: AIConfig{
 			Enabled:          false,

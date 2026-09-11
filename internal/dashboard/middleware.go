@@ -2,6 +2,8 @@ package dashboard
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -37,8 +39,15 @@ func JWTAuthFunc(getSecret func() string) func(http.Handler) http.Handler {
 				return
 			}
 			tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
+			secret := getSecret()
+			if secret == "" {
+				// An empty key would validate any token signed with the empty
+				// key, so refuse to authenticate rather than accept everyone.
+				http.Error(w, `{"error":"authentication is not configured"}`, http.StatusUnauthorized)
+				return
+			}
 			token, err := jwt.Parse(tokenStr, func(token *jwt.Token) (interface{}, error) {
-				return []byte(getSecret()), nil
+				return []byte(secret), nil
 			}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
 			if err != nil || !token.Valid {
 				http.Error(w, `{"error":"invalid token"}`, http.StatusUnauthorized)
@@ -56,6 +65,25 @@ func JWTAuthFunc(getSecret func() string) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// RequireLocalCaller restricts a route to callers reaching the dashboard from the
+// local host. The metrics endpoint is served without authentication and the
+// dashboard binds every interface by default, so it must not be world-readable.
+func RequireLocalCaller(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.RemoteAddr
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error": "metrics are restricted to local callers",
+			})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func RequireRole(roles ...string) func(http.Handler) http.Handler {
@@ -82,6 +110,9 @@ type LoginRequest struct {
 }
 
 func GenerateToken(secret, username, role string) (string, error) {
+	if secret == "" {
+		return "", errors.New("JWT secret is empty")
+	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 		"sub":  username,
 		"role": role,
