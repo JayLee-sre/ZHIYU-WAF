@@ -14,3 +14,23 @@ internal/dashboard/dist/*
 
 # 截图（本地参考用，不提交）
 图片/
+
+# Local settings, credentials and generated files
+.env
+.env.*
+!.env.example
+!.env.*.example
+!.env.sample
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+id_rsa
+id_ed25519
+*.log
+.npm-cache/
+node_modules/
+.vite/
+coverage/
+.mise.local.toml
